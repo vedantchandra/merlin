@@ -82,6 +82,12 @@ def load(versions):
 
 
 def phase_of(t):
+    """Dominant evolutionary phase: argmax of the stratum posterior weights when available, else
+    the phase of the median EEP."""
+    if all('pw_' + b in t.colnames for b in ['MS', 'RGB', 'CHeB', 'AGB']):
+        pw = np.vstack([np.asarray(t['pw_' + b], float) for b in ['MS', 'RGB', 'CHeB', 'AGB']])
+        if np.isfinite(pw).any(axis=0).all():
+            return np.array(['MS', 'RGB', 'CHeB', 'AGB'])[np.nanargmax(np.nan_to_num(pw, nan=-1), axis=0)]
     eep = np.asarray(t['EEP'], float)
     ph = np.full(len(t), 'none', dtype='U4')
     ph[eep < 454] = 'MS'; ph[(eep >= 454) & (eep < 605)] = 'RGB'
@@ -213,7 +219,8 @@ def fig_stability(pairs, outdir, summ):
         ok = np.isfinite(np.asarray(m['Dist_a'], float)) & np.isfinite(np.asarray(m['Dist_b'], float))
         m = m[ok]
         r = np.asarray(m['Dist_b'], float) / np.asarray(m['Dist_a'], float)
-        pa, pb = phase_of(Table({'EEP': m['EEP_a']})), phase_of(Table({'EEP': m['EEP_b']}))
+        pa = phase_of(Table({c: m[c + '_a'] for c in ['EEP', 'pw_MS', 'pw_RGB', 'pw_CHeB', 'pw_AGB']}))
+        pb = phase_of(Table({c: m[c + '_b'] for c in ['EEP', 'pw_MS', 'pw_RGB', 'pw_CHeB', 'pw_AGB']}))
         res[name] = dict(n=int(len(m)), branch_agree=float(np.mean(pa == pb)), frac_dd20=float(np.mean(np.abs(r - 1) > 0.2)),
                          frac_dd30=float(np.mean(np.abs(r - 1) > 0.3)),
                          dfeh_mad=float(1.4826 * np.nanmedian(np.abs(np.asarray(m['FeH_b'] - m['FeH_a'], float)))))
@@ -235,6 +242,61 @@ def fig_stability(pairs, outdir, summ):
     axs[1].set_ylabel('fraction of stars'); axs[1].set_title('branch agreement and distance changes')
     fig.tight_layout(); fig.savefig(outdir + 'stability.png'); plt.close(fig)
     summ['stability'] = res
+
+
+def fig_jet_production(outdir, summ, newnights=('b2026_04_25', 'b2026_05_22')):
+    """Every Jet-selection spectrum in mage_acat: V0.08 vs the V0.09 production run."""
+    acat = Table.read(datadir + 'catalogs/mage_acat.fits')
+    acat = acat[s(acat['tdb_selection']) == 'jet']
+    acat['key'] = ['%d_%s' % (g, d) for g, d in zip(acat['GAIAEDR3_ID'], acat['date'])]
+    base = acat['key', 'name', 'date', 'GAIAEDR3_RA', 'GAIAEDR3_DEC']
+    P = {}
+    for v in ['V0.08', 'V0.09']:
+        path = datadir + 'catalogs/mage_rcat_%s_MSG.fits' % v
+        if not os.path.exists(path):
+            continue
+        r = Table.read(path)
+        r['key'] = ['%d_%s' % (g, d) for g, d in zip(r['GAIAEDR3_ID'], r['date'])]
+        r = r[[c for c in ['key', 'Teff', 'logg', 'FeH', 'Dist', 'Dist_lerr', 'Dist_uerr', 'FLAG', 'MS_STATUS',
+                           'pw_MS', 'pw_RGB', 'pw_CHeB', 'pw_AGB'] if c in r.colnames]]
+        t = join(base, r, keys='key', join_type='left')
+        P[v] = t[np.isfinite(np.asarray(t['Dist'], float))]
+    if 'V0.09' not in P:
+        print('no V0.09 mage rcat yet; skipping the Jet production figure'); return
+    fig, axs = plt.subplots(1, 2, figsize=(10, 4.2), gridspec_kw=dict(width_ratios=[1.6, 1]))
+    ph = np.linspace(-15, 25, 100)
+    axs[0].plot(ph, jet_dist(ph), color=INK2, lw=1.4, label='Ferguson+22 BHB track', zorder=2)
+    axs[0].fill_between(ph, jet_dist(ph) * 0.9, jet_dist(ph) * 1.1, color=GRID, alpha=0.7, lw=0, zorder=1)
+    res = {}
+    for i, (v, t) in enumerate(P.items()):
+        p1, _ = jet_phi(np.asarray(t['GAIAEDR3_RA'], float), np.asarray(t['GAIAEDR3_DEC'], float))
+        off = (i - 0.5) * 0.35
+        hot = np.asarray(t['Teff'], float) > 6500
+        new = np.isin(s(t['date']), newnights)
+        feh = np.asarray(t['FeH'], float)
+        r = np.asarray(t['Dist'], float) / jet_dist(p1)
+        axs[0].errorbar(p1 + off, t['Dist'], yerr=[t['Dist_lerr'], t['Dist_uerr']], fmt='none', ecolor=C[v], elinewidth=1, alpha=0.5, zorder=3)
+        for m_, mk, lab in [(~hot, MARK[v], LABEL[v].replace('V0.09 stratified', 'V0.09 (production)')), (hot, '^', None)]:
+            axs[0].scatter(p1[m_] + off, t['Dist'][m_], s=30, marker=mk, facecolor=C[v], edgecolor='white', linewidth=0.6, zorder=4, label=lab)
+        mem = feh < -1.6
+        axs[1].scatter(feh[~hot], r[~hot], s=30, marker=MARK[v], facecolor=C[v], edgecolor='white', linewidth=0.6, zorder=4)
+        axs[1].scatter(feh[hot], r[hot], s=34, marker='^', facecolor=C[v], edgecolor='white', linewidth=0.6, zorder=4)
+        res[v] = dict(n=int(len(t)), n_new=int(new.sum()),
+                      giants=dict(n=int((~hot & mem).sum()), median_ratio=float(np.nanmedian(r[~hot & mem])) if (~hot & mem).any() else None),
+                      bhb=dict(n=int((hot & mem).sum()), median_ratio=float(np.nanmedian(r[hot & mem])) if (hot & mem).any() else None),
+                      new_members=dict(n=int((new & mem).sum()), median_ratio=float(np.nanmedian(r[new & mem])) if (new & mem).any() else None),
+                      table=[dict(name=str(n), date=str(d), phi1=round(float(a), 2), teff=round(float(tt), 0), logg=round(float(g), 2),
+                                  feh=round(float(f), 2), dist=round(float(dd), 1), ratio=round(float(rr), 2), flag=int(fl))
+                             for n, d, a, tt, g, f, dd, rr, fl in zip(t['name'], t['date'], p1, t['Teff'], t['logg'], feh, t['Dist'], r, t['FLAG'])])
+    axs[0].set_xlabel('$\\phi_1$ (Jet stream longitude) [deg]'); axs[0].set_ylabel('heliocentric distance [kpc]')
+    axs[0].set_ylim(0, 70); axs[0].legend(fontsize=8.5, loc='upper left', ncol=2)
+    axs[0].set_title('All Jet-selection spectra (triangles: Teff > 6500 K)')
+    axs[1].axhline(1, color=INK2, lw=0.8, zorder=1); axs[1].axhspan(0.85, 1.15, color=GRID, alpha=0.7, lw=0, zorder=0)
+    axs[1].axvline(-1.6, color=INK2, lw=0.6, ls=':')
+    axs[1].set_xlabel('[Fe/H]'); axs[1].set_ylabel('distance / track'); axs[1].set_ylim(0, 2.2)
+    axs[1].set_title('distance ratio vs [Fe/H] (members: [Fe/H] < -1.6)')
+    fig.tight_layout(); fig.savefig(outdir + 'jet_production.png'); plt.close(fig)
+    summ['jet_production'] = res
 
 
 def runtimes(versions):
@@ -273,6 +335,7 @@ if __name__ == '__main__':
         pairs['V0.09 single'] = (R['V0.09_single'], R['V0.09_single_s2'], C['V0.09_single'])
     if pairs:
         fig_stability(pairs, a.outdir, summ)
+    fig_jet_production(a.outdir, summ)
     summ['runtime'] = runtimes(list(R))
     for v, t in R.items():
         if 'MS_STATUS' in t.colnames:
