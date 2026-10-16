@@ -9,6 +9,10 @@ import argparse
 
 ver = 'v0'
 
+# nights to leave out of spall entirely. b2024_03_31 is a byte-identical re-ingest of survey
+# night 2024_03_31 (same raw frames, reduced twice); keep only the 2024_03_31 copy.
+exclude_nights = ['b2024_03_31']
+
 parser = argparse.ArgumentParser()
 parser.add_argument('--transfer', action='store_true')
 parser.add_argument('--no-transfer', dest='transfer', action='store_false')
@@ -45,6 +49,7 @@ if dotransfer:
         print('dir exists')
 
     specfiles = glob.glob(datadir + 'data/*202*/reduced_%s/magellan_mage_A/Science/coadd/*.fits' % ver)
+    specfiles = [f for f in specfiles if f.split('/')[-6] not in exclude_nights]
 
     print('there are %i co-added spectra' % len(specfiles))
 
@@ -71,6 +76,7 @@ else:
 ################################
 
 plotfiles = glob.glob(datadir + 'data/*202*/reduced_%s/magellan_mage_A/plots/*.png' % ver)
+plotfiles = [f for f in plotfiles if f.split('/')[-5] not in exclude_nights]
 if dotransfer:
     for file in (plotfiles):
         name = file.split('/')[-1].replace('.png', '')
@@ -92,6 +98,7 @@ else:
 ################################
 
 specfiles = glob.glob(outdir + '*.fits')
+specfiles = [f for f in specfiles if not any(os.path.basename(f).startswith(n + '_') for n in exclude_nights)]
 
 keys = ['RA', 'DEC', 'TARGET', 'DECKER', 'BINNING', 'MJD', 'AIRMASS', 
        'EXPTIME']
@@ -136,10 +143,11 @@ tdb23b = Table.read(datadir + 'catalogs/tdb/targetdb_2023b.fits')
 tdb24a = Table.read(datadir + 'catalogs/tdb/targetdb_2024a.fits')
 tdb_bonaca = Table.read(datadir + 'catalogs/tdb/targetdb_bonaca.fits')
 tdb26a = Table.read(datadir + 'catalogs/tdb/targetdb_2026a.fits') # b2026_02_07 + b2026_04_06, built by 01_make_tdb_2026.py
+tdb26b = Table.read(datadir + 'catalogs/tdb/targetdb_2026b.fits') # b2026_04_25 + b2026_05_22, 01_make_tdb_2026.py --semester=2026b
 
 print(len(tdb_bonaca))
 
-tdb = astropy.table.unique(astropy.table.vstack((tdb, tdb23a, tdb23b, tdb24a, tdb_bonaca, tdb26a)), keys = 'name')
+tdb = astropy.table.unique(astropy.table.vstack((tdb, tdb23a, tdb23b, tdb24a, tdb_bonaca, tdb26a, tdb26b)), keys = 'name')
 
 print(np.unique(tdb['selection']))
 

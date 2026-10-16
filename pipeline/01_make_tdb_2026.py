@@ -1,35 +1,53 @@
 """
-Build catalogs/tdb/targetdb_2026a.fits for the two Bonaca-program MagE nights
-b2026_02_07 and b2026_04_06.
+Build catalogs/tdb/targetdb_<semester>.fits for the 2026 Bonaca-program MagE nights.
+
+  python 01_make_tdb_2026.py --semester=2026a   # b2026_02_07, b2026_04_06
+  python 01_make_tdb_2026.py --semester=2026b   # b2026_04_25, b2026_05_22
 
 Sources of truth, in order:
-  1. the FITS OBJECT header of every science/standard frame (defines `name`)
+  1. the FITS OBJECT header of every science/standard frame in raw/ (defines `name`)
   2. the per-night observing plans (name -> approximate RA/Dec, G, selection)
        b2026_02_07/Observing plan for MagE on Feb 7 2026 - Plan Overview.csv
        b2026_04_06/OC_MagE_xue_mage20260406_cat_apr6_v1.txt
+       b2026_04_25/Observing plan for MagE on Apr 25 2026 - Plan Overview.csv
+       b2026_05_22/Observing plan for MagE on May 22 2026 - Plan Overview.csv
+     (the last two are the "Plan Overview" sheets of the .xlsx plans exported to CSV; their
+      RA/Dec cells are Excel time values, i.e. fractions of a day of hh:mm:ss / dd:mm:ss)
   3. a Gaia DR3 cone search around the plan position, filtered on G, which
      supplies the precise coordinates and source_id written to the tdb
   4. existing targetdb_*.fits rows, used only to validate (3)
 
-Every anomaly is printed and written to targetdb_2026a_issues.txt.
+Every anomaly is printed and written to targetdb_<semester>_issues.txt.
 Run in the `outerhalo` env (needs astroquery + network).
 """
-import re, glob, sys, csv
+import re, glob, sys, csv, argparse
 import numpy as np
 from astropy.io import fits
 from astropy.table import Table, vstack, unique
 from astropy.coordinates import SkyCoord
 import astropy.units as u
 
+parser = argparse.ArgumentParser()
+parser.add_argument('--semester', default='2026a', choices=['2026a', '2026b'])
+SEM = parser.parse_args().semester
+
 D   = '/n/holystore01/LABS/conroy_lab/Lab/vchandra/mage/'
 TDB = D + 'catalogs/tdb/'
-OUT = TDB + 'targetdb_2026a.fits'
-ISS = TDB + 'targetdb_2026a_issues.txt'
+OUT = TDB + 'targetdb_%s.fits' % SEM
+ISS = TDB + 'targetdb_%s_issues.txt' % SEM
 
-NIGHTS = {
-    'b2026_02_07': D + 'data/b2026_02_07/Observing plan for MagE on Feb 7 2026 - Plan Overview.csv',
-    'b2026_04_06': D + 'data/b2026_04_06/OC_MagE_xue_mage20260406_cat_apr6_v1.txt',
+# night -> (plan file, parser name)
+SEMESTERS = {
+    '2026a': {
+        'b2026_02_07': (D + 'data/b2026_02_07/Observing plan for MagE on Feb 7 2026 - Plan Overview.csv', 'feb'),
+        'b2026_04_06': (D + 'data/b2026_04_06/OC_MagE_xue_mage20260406_cat_apr6_v1.txt', 'apr'),
+    },
+    '2026b': {
+        'b2026_04_25': (D + 'data/b2026_04_25/Observing plan for MagE on Apr 25 2026 - Plan Overview.csv', 'xlsx'),
+        'b2026_05_22': (D + 'data/b2026_05_22/Observing plan for MagE on May 22 2026 - Plan Overview.csv', 'xlsx'),
+    },
 }
+NIGHTS = SEMESTERS[SEM]
 RAD_SCI, RAD_STD = 15.0, 20.0     # cone radius [arcsec]; plan RA is only good to 1 s in Feb
 DG_SCI,  DG_STD  = 0.4, 1.5       # |G_gaia - G_plan| tolerance (HIP stars are near saturation)
 
@@ -38,17 +56,29 @@ def flag(msg):
     issues.append(msg); print('  !! ' + msg)
 
 # ------------------------------------------------------------------ plans
-def parse_feb(path):
+def parse_feb(path, night):
     rows = []
     with open(path) as f:
         for r in csv.reader(f):
             if len(r) < 6 or not re.match(r'^(j\d{4}[pm]\d{4}b?|hip\d+)$', r[1].strip().lower()):
                 continue
             rows.append(dict(name=r[1].strip().lower(), ra=r[2].strip(), dec=r[3].strip(),
-                             gmag=float(r[4]), selection=r[5].strip().lower(), night='b2026_02_07'))
+                             gmag=float(r[4]), selection=r[5].strip().lower(), night=night))
     return rows
 
-def parse_apr(path):
+def parse_xlsx(path, night):
+    # same columns as the Feb sheet (#, Target, RA, Dec, G, Class), but RA/Dec are Excel time
+    # values: day fractions of "hh:mm:ss" and "dd:mm:ss", so x*24 is hours of RA / degrees of Dec
+    rows = []
+    with open(path) as f:
+        for r in csv.reader(f):
+            if len(r) < 6 or not re.match(r'^(j\d{4}[pm]\d{4}b?|hip\d+)$', r[1].strip().lower()):
+                continue
+            rows.append(dict(name=r[1].strip().lower(), ra='%.8f' % (float(r[2]) * 24.), dec='%.8f' % (float(r[3]) * 24.),
+                             gmag=float(r[4]), selection=r[5].strip().lower(), night=night))
+    return rows
+
+def parse_apr(path, night):
     rows = []
     for line in open(path):
         if line.startswith('#') or not line.strip():
@@ -57,14 +87,17 @@ def parse_apr(path):
         f = body.split()
         m = re.search(r'G\s*=\s*([\d.]+)\s*,\s*(\w+)', comment)
         rows.append(dict(name=f[1].lower(), ra=f[2], dec=f[3], gmag=float(m.group(1)),
-                         selection=m.group(2).lower(), night='b2026_04_06'))
+                         selection=m.group(2).lower(), night=night))
     return rows
 
-plan = parse_feb(NIGHTS['b2026_02_07']) + parse_apr(NIGHTS['b2026_04_06'])
+PARSERS = {'feb': parse_feb, 'apr': parse_apr, 'xlsx': parse_xlsx}
+plan = []
+for night, (path, kind) in NIGHTS.items():
+    plan += PARSERS[kind](path, night)
 plan = Table(plan)
 c = SkyCoord(plan['ra'], plan['dec'], unit=(u.hourangle, u.deg))
 plan['ra_plan'], plan['dec_plan'] = c.ra.deg, c.dec.deg
-print('plan entries: %i (Feb %i, Apr %i)' % (len(plan), np.sum(plan['night']=='b2026_02_07'), np.sum(plan['night']=='b2026_04_06')))
+print('plan entries: %i (%s)' % (len(plan), ', '.join('%s %i' % (n, np.sum(plan['night'] == n)) for n in NIGHTS)))
 
 # same name in both plans -> must agree
 for nm in set(plan['name']):
@@ -159,7 +192,7 @@ for r in targets:
     r['source_id'], r['ra'], r['dec'], r['g_gaia'], r['sep_plan'] = b['source_id'], b['ra'], b['dec'], b['g_gaia'], b['sep']
 
 # ------------------------------------------------------------------ validate against existing tdbs
-old = vstack([Table.read(f) for f in sorted(glob.glob(TDB + 'targetdb_20*.fits')) + [TDB + 'targetdb_bonaca.fits'] if 'targetdb_2026' not in f])
+old = vstack([Table.read(f) for f in sorted(glob.glob(TDB + 'targetdb_20*.fits')) + [TDB + 'targetdb_bonaca.fits'] if f != OUT])
 old['name'] = [str(x).strip() for x in old['name']]
 old = unique(old, keys='name')
 print('\nvalidation against existing target DBs:')
@@ -198,7 +231,7 @@ print('selections:', dict(zip(*np.unique(tdb['selection'], return_counts=True)))
 print('no Gaia match (placeholder source_id): %i' % np.sum(tdb['source_id'] == 999999))
 
 # full diagnostic table alongside
-targets[['name', 'night', 'file', 'selection', 'gmag', 'g_gaia', 'source_id', 'ra', 'dec', 'ra_plan', 'dec_plan', 'sep_plan', 'ncand']].write(TDB + 'targetdb_2026a_diagnostics.csv', overwrite=True)
+targets[['name', 'night', 'file', 'selection', 'gmag', 'g_gaia', 'source_id', 'ra', 'dec', 'ra_plan', 'dec_plan', 'sep_plan', 'ncand']].write(TDB + 'targetdb_%s_diagnostics.csv' % SEM, overwrite=True)
 with open(ISS, 'w') as f:
     f.write('\n'.join(issues) + '\n')
 print('%i issues written to %s' % (len(issues), ISS))
