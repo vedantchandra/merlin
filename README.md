@@ -193,51 +193,109 @@ Stacks the xgall chunks, drops a few unWISE columns, sorts by MJD, and assigns
 ### 04/05 — MINESweeper fits (`05_runms_cat.py` → `04_runms_star.py`)
 
 ```bash
-python 05_runms_cat.py --catalog=mage --version=V0.08 --npoints=500
-python 05_runms_cat.py --catalog=mage --version=V0.08 --overwrite=1 --arr1=0 --arr2=100
-python 05_runms_cat.py --catalog=mage --version=V0.08 --skipfit=1     # redo postprocessing only
-python 05_runms_cat.py --catalog=mage --version=V0.08 --no-submit     # just write the .sh
+python 05_runms_cat.py --catalog=mage --version=V0.09                  # fit every star without a .pars
+python 05_runms_cat.py --catalog=mage --version=V0.09 --sel=jet        # one tdb_selection
+python 05_runms_cat.py --catalog=mage --version=V0.09 --dates=b2026_04_25,b2026_05_22
+python 05_runms_cat.py --catalog=mage --version=V0.09 --no-submit      # write task lists + .sh only
+python 05_runms_cat.py --catalog=mage --version=V0.08 --skipfit=1      # legacy path: redo postprocessing
 ```
 
-`05_runms_cat.py` fills `slurm/runms_template.txt` and writes
-`slurm/04_runms_<catalog>_<VER>.sh`. By default it looks in
-`pars/<catalog>/<VER>/` and only submits stars without a `.pars` file; with
-`--overwrite=1` it submits the index range `arr1–arr2`. Each array task runs
-`04_runms_star.py --ind=$SLURM_ARRAY_TASK_ID`, which for one acat row:
+**Everything version-dependent lives in `msconfig.py`.** A version string fully determines how a
+star is fit, so old versions stay reproducible after code or MINESweeper changes:
 
-- `runMS.py` — builds the MINESweeper input: photometry with per-survey floors
-  and cuts, spectrum from `getdata.py`, priors (uniform EEP/mass/[Fe/H]/[a/Fe],
-  Gaia parallax, SFD-based Av, truncated-Gaussian age, beta Vrot, ±500 km/s
-  Vrad), and runs dynesty (`rwalk`, `npoints` live points, 25 walks). Writes
-  `samples/<cat>/<VER>/mage_<GaiaID>_<date>_<VER>_samp.dat`.
-- `calcpars.py` — summarises the posterior (median, 16/84 percentiles), computes
-  best-fit spectrum/SED chi-square and S/N, and runs `phaseafy.py` to get
-  Galactocentric positions, velocities, angular momenta, and energies in the
-  default `potentials.py` Milky Way model (via gala). Writes the `.pars` file.
-- `compmod.py` — best-fit spectrum + SED comparison plot.
-- `corner.py` — corner plot with priors overlaid.
+| | V0.08 (legacy) | V0.09 |
+|---|---|---|
+| LSF | `lsf_mode='legacy'`, σ_arc × 0.5, fixed | `lsf_mode='instrumental'`, free scale `Inst_R` ~ TruncN(0.9, 0.15) on [0.5, 1.5] × σ_arc |
+| Vrot | Beta(1.05, 1.5) on [0, 250] | fixed 0 (the Inst_R scale absorbs LSF mismatch from inside its prior, not at an edge) |
+| Sampler | Static, rwalk, 25 walks, nlive 500, dlogz 0.01, no seed | Static, rslice (5 slices), nlive 400 per stratum, dlogz 0.1, `first_update`, seeded |
+| EEP | one fit over [100, 808] | **stratified**: separate fits over MS [100,454), RGB [454,605), CHeB [605,707), AGB [707,808] |
+| Age | TruncN(10, 4) on [4, 14] | TruncN(12.5, 1.5) on [8, 14]; U[1, 14] for rvs/tell/hvs/ylgr/kd6 |
+| Av | TruncN(Av_SFD, 0.15 Av_SFD) | TruncN(Av_SFD, max(0.03, 0.3 Av_SFD)) |
+| Vrad | U(±500) | ±150 km/s around a pre-fit velocity (`prefit.py`) |
+| Spectral errors | raw | × √χ²_ν of the pre-fit (V0.08 median χ²_ν was 2.1) |
+| Blaze priors | N(1,.5), N(0,.5), N(0,.5), N(0,.25) | N(1,.2), N(0,.1), N(0,.05), N(0,.05) |
+| Parallax | Gaia σ | √(σ² + 0.015²) mas |
 
-`getdata.py` is what defines the fitted spectrum: it reads the coadd from
-`spall['specfile']`, keeps 4800–5500 Å with good mask/ivar, rejects 10σ
-outliers against a 5-pixel median filter, normalises by the median flux, and
-sets the instrumental resolution from the linear `control/res_sigma_p.txt` fit
-(measured in `nb/01_measure_res.ipynb`) times a 0.5 fudge factor.
-`control/redux.txt` holds the reduction version string (`v0`).
+Suffixes change one setting for tests: `_s<N>` (seed N), `_single` (one unstratified fit over the
+full EEP range, nlive 1000), e.g. `V0.09_single_s2`. Unknown versions fall back to V0.08.
 
-The `--sel` flag on `05_runms_cat.py` is parsed but not yet used.
+**Why stratify.** MagE's 4800–5500 Å spectra constrain log g weakly and most targets have no useful
+parallax, so at fixed Teff/[Fe/H] MIST offers several luminosity solutions (MS/SGB, RGB, CHeB/HB,
+AGB). A single dynesty run often loses a mode for good, at random: refitting V0.08 with the same
+settings (V0.07 vs V0.08) moved 21% of stars to another branch and 9% by more than 30% in distance.
+That is the origin of the ~50 kpc Jet giants (AGB solutions; the RGB at their Teff gives ~30 kpc).
+Fitting each EEP range separately and combining the runs with weights Z_k (b_k − a_k)/708 is exact
+for the uniform EEP prior and cannot lose a mode. krieg's speedup work reached the same conclusion
+(better sampler settings did not fix mode choice; EEP strata did).
+
+**Which strata are fit (`ms_screen.py`).** Before submission each star gets a photometry +
+parallax screen: for every point of a MIST library (`catalogs/ms_screen_lib.npz`, built once with
+`python ms_screen.py --build`) the SED is fit for distance modulus and Av, the parallax χ² is added,
+and the best χ² in each stratum is compared. Strata worse than the best by > 36 (6σ) are skipped.
+In practice: faint stars with ϖ ≈ 0 skip MS, BHBs skip RGB/AGB, cool giants keep RGB/CHeB/AGB. The
+spectrum is not used, so the screen only removes strata that are excluded regardless of it. The
+choice is written to `samples/<cat>/<VER>/*_strata.json`.
+
+**Jobs.** For V0.09+ `05_runms_cat.py` writes a task list (`slurm/04_runms_<cat>_<VER>_fit.tasks`,
+one line per star × stratum) and submits an array in which each job runs `--nper` tasks
+serially (default 3), throttled to `--maxrun` concurrent jobs (default 100). A post-processing array
+(`--nper_post` stars per job) follows with `--dependency=afterany`. Tasks are single-threaded
+(`OMP_NUM_THREADS=1` etc. in the template; threaded BLAS is ~20× slower on shared nodes), use
+≤ 3 GB (fit) / 4.5 GB (post), and take ~35–45 min per stratum. Every fit writes
+`<sample>.done` on completion; resubmitting skips finished strata. V0.08 keeps the old
+one-star-per-task path (`--ind=<ACAT_ID>`).
+
+**Per star** (`04_runms_star.py`):
+- `runMS.py` — pre-fit (V0.09), builds the MINESweeper input from `msconfig`, runs dynesty.
+  Writes `samples/<cat>/<VER>/mage_<GaiaID>_<date>_<VER>_samp[_<stratum>].dat`.
+- `calcpars.py` — combines strata (writes the combined, normalised samples to the unsuffixed
+  sample file), summarises the posterior, χ² at the maximum-likelihood sample with the fit's LSF,
+  phase weights `pw_MS…pw_AGB` and per-phase distances `Dist_MS…`, stratum weights `w_*`, ESS, and
+  kinematics from joint (Dist, Vrad) posterior draws. A `.pars` with `MS_STATUS` is written on
+  every exit path (0 ok, 1 some strata missing, 2 not converged, 3 no samples).
+- `compmod.py`, `corner.py` — plots (skipped when the fit failed).
+
+`getdata.py` defines the fitted spectrum: it reads `catalogs/<catalog>_acat.fits`, looks the
+star up by (Gaia ID, date) (ACAT_ID only within that catalog), keeps 4800–5500 Å with good
+mask/ivar, rejects 10σ outliers against a 5-pixel median filter, normalises by the median flux, and
+sets σ_arc(λ) from `control/res_sigma_p.txt` × the version's `res_fac`.
+
+MINESweeper is the local `dynesty3` fork at `~/software/MINESweeper`; `msconfig.MS_COMMIT`
+records the commit validated with (da6fdb8 adds the optional sampler seed / `first_update`).
 
 ### 06 — Build the rcat (`06_mkrcat.py`)
 
 ```bash
-python 06_mkrcat.py --catalog=mage --version=V0.08
+python 06_mkrcat.py --catalog=mage --version=V0.09
 ```
 
-Copies the acat, adds the ~150 MINESweeper/kinematic columns, fills them from
-each star's `.pars` file (stars without one stay NaN), renames columns to be
-IDL-safe (`[Fe/H]→FeH`, `log(g)→logg`, `initial_→init_`), computes Sgr
-coordinates and a Sgr flag, and writes `catalogs/<cat>_rcat_<VER>_MSG.fits`.
-A `FLAG` column exists but is currently all −1; the duplicate-flagging logic
-is commented out.
+Copies the acat, adds the MINESweeper/kinematic columns from each star's `.pars` (V0.09 extras:
+`MS_STATUS`, `w_*`, `pw_*`, `Dist_*`, `lnZ_*`, `errscale`, `prefit_*`, `ess`, `Dist_q05/q95`),
+renames columns to be IDL-safe (`[Fe/H]→FeH`, `log(g)→logg`, `initial_→init_`), flags duplicates
+(`dup` = 1 for the highest-`spec_snr` epoch of a repeated Gaia source, 2 for the others), sets
+`FLAG`, computes Sgr coordinates and writes `catalogs/<cat>_rcat_<VER>_MSG.fits`.
+
+**rcat FLAG bits** (0 = clean):
+
+| bit | value | meaning |
+|---|---|---|
+| 0 | 1 | `MS_STATUS` ≠ 0 (not fitted = −1, failed, or strata missing) |
+| 1 | 2 | Vrad within 20 km/s of its prior bound |
+| 2 | 4 | at a prior wall: EEP ≥ 805, init [Fe/H] ≤ −3.95, or Age ≥ 13.9 Gyr |
+| 3 | 8 | χ²_spec/npix > 3 or χ²_phot/nbands > 5 |
+| 4 | 16 | collapsed posterior (Dist_err/Dist < 10⁻³ or ESS < 50) |
+| 5 | 32 | Gaia RUWE > 1.4 |
+| 6 | 64 | fewer than 4 photometric bands |
+| 7 | 128 | lower-S/N repeat epoch (`dup` = 2) |
+| 8 | 256 | multimodal: no evolutionary phase holds ≥ 80% of the posterior |
+
+### Calibration sample (`99_make_cal_acat.py`, `99_calreport.py`)
+
+`catalogs/cal_acat.fits` holds the acat rows used to validate fitting versions: the H3 overlap
+(H3 rcat V4.0.5, which includes the Sextans targets), the Jet stream targets and the Crater 2
+targets. `99_calreport.py` compares versions against H3 labels/distances, the Jet BHB distance
+track of Ferguson et al. 2022 ((m−M) = 17.45 − 0.014 φ₁), and the Crater 2 (117.5 kpc,
+[Fe/H] −2.16) and Sextans (86 kpc, [Fe/H] −1.93) literature values, plus seed-to-seed stability.
 
 ## Helper modules
 
@@ -251,6 +309,9 @@ is commented out.
 | `ccm_curve.py`  | CCM extinction curve                                            |
 | `quantiles.py`  | Weighted quantiles                                              |
 | `99_runstar.py` | Older standalone MINESweeper runner (pre-acat); superseded      |
+| `msconfig.py`   | Fit configuration per version; sample/pars path helpers; status codes |
+| `prefit.py`     | CCF velocity + least-squares pre-fit (Vrad prior centre, error scale) |
+| `ms_screen.py`  | Photometry + parallax screen choosing EEP strata; MIST library builder |
 
 ## Notebooks (`pipeline/nb/`)
 
@@ -271,55 +332,63 @@ is commented out.
 - Templates live in `pipeline/slurm/*_template.txt`; generated scripts are
   written next to them and committed as a record of what was run.
 - Reduction: 8 cores, 4.5 GB/core, 5 h, partitions `conroy_priority,shared,itc_cluster`.
-- MINESweeper: 1 core, 10 GB, 15 h, partitions `conroy,shared,itc_cluster,sapphire`,
-  Intel nodes only.
-- Logs go to `<datadir>/logs/reduce/` and `<datadir>/logs/<catalog>/<VER>/`.
+- MINESweeper: 1 core, single-threaded, 4 GB (fit) / 6 GB (post), partitions
+  `conroy,shared,itc_cluster,sapphire`, Intel nodes only; V0.09+ arrays pack several
+  fits per job and are throttled (see 04/05).
+- Logs go to `<datadir>/logs/reduce/` and `<datadir>/logs/<catalog>/<VER>/` (`%A_%a`,
+  `fit_%A_%a`, `post_%A_%a`).
 
-## Current state (September 2026)
+## Current state (October 2026)
 
 - All 30 survey nights (2022_08_03 → 2024_04_23), the four 2024 Bonaca
-  nights, and the two 2026 Bonaca nights are reduced at `v0`; there are 849
-  coadd files in `data/reduced/v0/` and 819 rows in the acat.
-  Five older `b2022_*` Bonaca nights have raw data but no reduction.
-- MINESweeper versions `V0.07` and `V0.08` have `.pars` outputs on disk;
-  rcats exist for `V0.0`, `V0.01`, `V0.03`, `V0.07`, and `V0.08`. `V0.08` is
-  the latest: `mage_rcat_V0.08_MSG.fits` rebuilt 2026-09-17 with 819 rows,
-  793 fitted (733 earlier + 60 from the b2026 nights). Two b2026 standards
-  (hip21020, hip73820) were still fitting when it was built; rerun
-  `06_mkrcat.py` to pick them up.
+  nights, and the four 2026 Bonaca nights are reduced at `v0`. The duplicate
+  night `b2024_03_31` is excluded from spall (see Known issues); spall has
+  883 rows. Five older `b2022_*` Bonaca nights have raw data but no reduction.
+- MINESweeper: `V0.08` (legacy, unstratified) is the last full-catalog run;
+  `mage_rcat_V0.08_MSG.fits` was rebuilt in October 2026 without the
+  duplicate night. `V0.09` (EEP-stratified, see above) was validated on the
+  calibration sample (`cal_acat`, 88 rows) in October 2026 and run on the Jet
+  stream selection of `mage_acat`. Validation report:
+  `plots/cal/report/` (`99_calreport.py`).
 - The `ut2403*`/`ut2404*`/`ut2405*` zips in `data/` are the source archives
   for the four reduced `b2024_*` nights and can be ignored.
-- Two Bonaca-program nights were added 2026-09-16/17 and taken all the way
-  through the pipeline: `b2026_02_07` (128 frames, flux standard hip70050,
-  30 coadds; hip17819 and hip22865 failed the 1D coadd) and `b2026_04_06`
-  (137 frames, flux standard hip44395, 37 coadds). The source zips
-  (`ut260207_08-*.zip`, `20260406-*.zip`) remain in `data/`. Observing logs
-  and target lists from the archives sit at the night level next to `raw/`.
-  Three unnamed startup ThAr frames from the February night were moved to
-  `b2026_02_07/raw_unused/`.
-- `catalogs/tdb/targetdb_2026a.fits` (68 targets, built by
-  `01_make_tdb_2026.py` from the observing plans + Gaia DR3) covers both 2026
-  nights and is loaded by `01_make_spall.py`. Selections: hvs, jet, ngc1851,
-  ngc5904, rvs, tell.
+- 2026 Bonaca nights (observing logs and plans sit at the night level next
+  to `raw/`; frames not used are in `raw_unused/` with a README):
+  - `b2026_02_07` (128 frames, flux standard hip70050, 30 coadds; hip17819
+    and hip22865 failed the 1D coadd) and `b2026_04_06` (137 frames, hip44395,
+    37 coadds). Source zips `ut260207_08-*.zip`, `20260406-*.zip`.
+  - `b2026_04_25` (155 frames, hip43656, 46 coadds) and `b2026_05_22`
+    (110 frames, hip43656, 23 coadds; hip93901 failed the 1D coadd). Source:
+    `jx_new.zip`. The April 25 night needed a 12 h reduction limit (it took
+    5.7 h; the template default is 5 h). Four April 25 science spectra
+    (j0411m3026, j0906m2419, j0908m2351, j2102m6909) had no optimal
+    extraction in ORDER0006 and failed the coadd; that order's BOX columns
+    were copied to OPT (the same fudge `radagast.py` applies to the flux
+    standard; originals in `Science/spec1d_prefudge/`) and the coadds rerun.
+- Target DBs: `catalogs/tdb/targetdb_2026a.fits` (68 targets: Feb/Apr 6) and
+  `targetdb_2026b.fits` (63 targets: Apr 25/May 22), both built by
+  `01_make_tdb_2026.py` and loaded by `01_make_spall.py`.
 - A separate `rvs` catalog (RV standards) and `h3cal` catalog (H3 overlap
   stars) have been fit for calibration.
 
 ## Known issues / to do
 
-- **Duplicate night `b2024_03_31`.** The 2024-03-31 data were ingested twice:
-  once as survey night `2024_03_31` (reduced April 2024) and again as Bonaca
-  night `b2024_03_31` (reduced August 2025, from `ut240330_31.zip`, with two
-  extra ThAr frames). The raw frames are byte-identical and all 19 targets
-  appear twice in spall/acat/rcat. Only the `2024_03_31` copies have been
-  fitted. Fix: exclude `b2024_03_31` in `01_make_spall.py`, then rerun steps
-  01 → 03 and rebuild the rcat.
+- **Duplicate night `b2024_03_31`** (resolved October 2026). The 2024-03-31
+  data were ingested twice, as survey night `2024_03_31` and Bonaca night
+  `b2024_03_31` (byte-identical raw frames). `01_make_spall.py` now excludes
+  `b2024_03_31` (`exclude_nights`); its reduction stays on disk, and its
+  coadd/plot copies were moved to `data/reduced/v0_excluded/` and
+  `plots/v0/reduction_excluded/`.
 - HIP standards within ~5° of the Galactic plane never get photometry
   because gall2 has no coverage there (hip38789, hip41926, hip42922,
   hip43656, hip44395, hip84267, hip84881). They are dropped at the acat
   stage. Harmless for science targets.
 - `radagast.py` only fudge-fixes missing orders on the flux standard, so other
   standards with a missing order fail the 1D coadd (e.g. hip17819 and
-  hip22865 on b2026_02_07).
+  hip22865 on b2026_02_07, hip93901 on b2026_05_22). Science targets can hit
+  the same failure (four on b2026_04_25, fixed by hand as described above).
+- `slurm/reduce_template.txt` asks for 5 h; nights with more than ~45 science
+  targets need longer (b2026_04_25 took 5.7 h).
 
 ## Adding a new night
 

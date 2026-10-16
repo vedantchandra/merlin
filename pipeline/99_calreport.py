@@ -1,0 +1,287 @@
+"""
+Calibration-sample comparison of MINESweeper versions (V0.08 vs V0.09 stratified vs V0.09 single).
+
+Inputs: catalogs/cal_acat.fits, mage_rcat_V0.08_MSG.fits, cal_rcat_<VER>_MSG.fits (06_mkrcat
+--catalog=cal), the H3 rcat, fit logs (runtime). Outputs PNG figures and a JSON summary to
+--outdir.
+
+References
+  H3: rcat V4.0.5 (FLAG == 0) per-star labels and dist_adpt
+  Jet: Ferguson et al. 2022, BHB distance track (m-M) = 17.45 - 0.014 phi1, stream frame from
+       their rotation matrix
+  Crater 2: d = 117.5 kpc (Torrealba+16), [Fe/H] = -2.16 (Ji+21)
+  Sextans: d = 86 kpc (DM 19.67, RR Lyrae), [Fe/H] = -1.93 (Kirby+11)
+"""
+import os, glob, json, re, argparse
+import numpy as np
+from astropy.table import Table, join
+import matplotlib
+matplotlib.use('agg')
+import matplotlib.pyplot as plt
+import matplotlib.ticker
+
+datadir = '/n/holystore01/LABS/conroy_lab/Lab/vchandra/mage/'
+H3RCAT = '/n/holystore01/LABS/conroy_lab/Lab/h3/catalogs/rcat_V4.0.5.latest_MSG.h5'
+
+# reference palette slots 1-3 (validated all-pairs for scatter), text/grid tokens
+C = {'V0.08': '#2a78d6', 'V0.09': '#eb6834', 'V0.09_single': '#1baf7a'}
+LABEL = {'V0.08': 'V0.08 (current)', 'V0.09': 'V0.09 stratified', 'V0.09_single': 'V0.09 single fit'}
+MARK = {'V0.08': 'o', 'V0.09': 's', 'V0.09_single': 'D'}
+INK, INK2, GRID = '#0b0b0b', '#52514e', '#e4e3df'
+
+plt.rcParams.update({
+    'font.size': 10, 'axes.edgecolor': INK2, 'axes.labelcolor': INK, 'xtick.color': INK2,
+    'ytick.color': INK2, 'axes.grid': True, 'grid.color': GRID, 'grid.linewidth': 0.6,
+    'axes.spines.top': False, 'axes.spines.right': False, 'legend.frameon': False,
+    'savefig.dpi': 160, 'figure.facecolor': 'white', 'axes.titlesize': 10.5,
+    'axes.titlecolor': INK, 'axes.titleweight': 'semibold',
+})
+
+JET_R = np.array([[-0.69798645, 0.61127501, -0.37303856],
+                  [-0.62615889, -0.26819784, 0.73211677],
+                  [0.34747655, 0.74458900, 0.56995374]])
+LIT = {'cra2': dict(d=117.5, feh=-2.16, name='Crater 2'), 'sxt': dict(d=86.0, feh=-1.93, name='Sextans')}
+
+
+def jet_phi(ra, dec):
+    ra, dec = np.radians(ra), np.radians(dec)
+    v = np.array([np.cos(dec) * np.cos(ra), np.cos(dec) * np.sin(ra), np.sin(dec)])
+    x = JET_R @ v
+    return np.degrees(np.arctan2(x[1], x[0])), np.degrees(np.arcsin(np.clip(x[2], -1, 1)))
+
+
+def jet_dist(phi1):
+    return 10 ** ((17.45 - 0.014 * phi1) / 5.0 + 1) / 1000.0
+
+
+def s(x):
+    return np.array([str(v).strip() for v in x])
+
+
+def load(versions):
+    cal = Table.read(datadir + 'catalogs/cal_acat.fits')
+    cal['key'] = ['%d_%s' % (g, d) for g, d in zip(cal['GAIAEDR3_ID'], cal['date'])]
+    base = cal['key', 'GAIAEDR3_ID', 'date', 'name', 'cal_group', 'in_h3', 'GAIAEDR3_RA', 'GAIAEDR3_DEC']
+    out = {}
+    for v in versions:
+        path = datadir + ('catalogs/mage_rcat_V0.08_MSG.fits' if v == 'V0.08' else 'catalogs/cal_rcat_%s_MSG.fits' % v)
+        if not os.path.exists(path):
+            print('missing %s' % path); continue
+        r = Table.read(path)
+        r['key'] = ['%d_%s' % (g, d) for g, d in zip(r['GAIAEDR3_ID'], r['date'])]
+        cols = [c for c in ['key', 'Teff', 'logg', 'FeH', 'aFe', 'Dist', 'Dist_lerr', 'Dist_uerr', 'Vrad', 'Vrot',
+                            'EEP', 'Age', 'Av', 'Inst_R', 'chisq_spec', 'nspecpix', 'MS_STATUS', 'FLAG',
+                            'pw_MS', 'pw_RGB', 'pw_CHeB', 'pw_AGB', 'w_MS', 'w_RGB', 'w_CHeB', 'w_AGB', 'errscale']
+                if c in r.colnames]
+        r = r[cols]
+        if 'pw_MS' not in r.colnames:            # V0.08: phase weights from EEP medians are not
+            for b in ['MS', 'RGB', 'CHeB', 'AGB']:  # available; derive the dominant phase from EEP
+                r['pw_' + b] = np.nan
+        out[v] = join(base, r, keys='key', join_type='left')
+    return cal, out
+
+
+def phase_of(t):
+    eep = np.asarray(t['EEP'], float)
+    ph = np.full(len(t), 'none', dtype='U4')
+    ph[eep < 454] = 'MS'; ph[(eep >= 454) & (eep < 605)] = 'RGB'
+    ph[(eep >= 605) & (eep < 707)] = 'CHeB'; ph[eep >= 707] = 'AGB'
+    return ph
+
+
+def fig_h3(cal, V, h3, outdir, summ):
+    sel = {}
+    fig, axs = plt.subplots(2, 2, figsize=(10, 7.4))
+    specs = [('Teff', 'Teff', 'T$_{\\rm eff}$ (MagE $-$ H3) [K]', (-400, 400)),
+             ('logg', 'logg', 'log g (MagE $-$ H3)', (-1.5, 1.5)),
+             ('FeH', 'FeH', '[Fe/H] (MagE $-$ H3)', (-1.0, 1.0))]
+    for v, t in V.items():
+        m = join(t[t['in_h3']], h3, keys='GAIAEDR3_ID', join_type='inner')
+        ok = np.isfinite(np.asarray(m['Dist'], float))
+        m = m[ok]
+        sel[v] = m
+        st = {}
+        for k, (cm, ch, lab, yl) in enumerate(specs):
+            ax = axs.flat[k]
+            d = np.asarray(m[cm], float) - np.asarray(m['h3_' + ch], float)
+            ax.scatter(m['h3_' + ch], d, s=22, marker=MARK[v], facecolor=C[v], edgecolor='white', linewidth=0.6,
+                       alpha=0.9, label=LABEL[v], zorder=3)
+            st[cm] = dict(median=float(np.nanmedian(d)), mad=float(1.4826 * np.nanmedian(np.abs(d - np.nanmedian(d)))))
+            ax.axhline(0, color=INK2, lw=0.8, zorder=1)
+            ax.set_ylim(*yl); ax.set_xlabel(ch.replace('FeH', '[Fe/H]').replace('logg', 'log g') + ' (H3)'); ax.set_ylabel(lab)
+        ax = axs.flat[3]
+        ratio = np.asarray(m['Dist'], float) / np.asarray(m['h3_dist_adpt'], float)
+        ax.scatter(m['h3_dist_adpt'], ratio, s=22, marker=MARK[v], facecolor=C[v], edgecolor='white', linewidth=0.6,
+                   alpha=0.9, zorder=3)
+        st['dist_ratio'] = dict(median=float(np.nanmedian(ratio)),
+                                frac_off30=float(np.mean(np.abs(ratio - 1) > 0.3)), n=int(len(ratio)))
+        summ.setdefault('h3', {})[v] = st
+    ax = axs.flat[3]
+    ax.set_xscale('log'); ax.set_yscale('log'); ax.axhline(1, color=INK2, lw=0.8)
+    for y in (0.7, 1.3):
+        ax.axhline(y, color=INK2, lw=0.6, ls=':')
+    ax.set_ylim(0.2, 5); ax.set_xlabel('distance (H3) [kpc]'); ax.set_ylabel('distance ratio MagE / H3')
+    ax.set_yticks([0.25, 0.5, 0.7, 1, 1.4, 2, 4]); ax.set_yticklabels(['0.25', '0.5', '0.7', '1', '1.4', '2', '4'])
+    ax.yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
+    axs.flat[0].legend(loc='upper left', fontsize=9)
+    fig.suptitle('H3 overlap: MagE labels and distances relative to H3 (H3 FLAG = 0)', color=INK, fontsize=11)
+    fig.tight_layout()
+    fig.savefig(outdir + 'h3_comparison.png'); plt.close(fig)
+    return sel
+
+
+def fig_jet(V, outdir, summ):
+    fig, axs = plt.subplots(1, 2, figsize=(10, 4.2), gridspec_kw=dict(width_ratios=[1.6, 1]))
+    ax = axs[0]
+    ph = np.linspace(-15, 25, 100)
+    ax.plot(ph, jet_dist(ph), color=INK2, lw=1.4, label='Ferguson+22 BHB track', zorder=2)
+    ax.fill_between(ph, jet_dist(ph) * 0.9, jet_dist(ph) * 1.1, color=GRID, alpha=0.7, lw=0, zorder=1, label='$\\pm$10%')
+    res = {}
+    for i, (v, t) in enumerate(V.items()):
+        j = t[(t['cal_group'] == 'jet') & np.isfinite(np.asarray(t['Dist'], float))]
+        p1, p2 = jet_phi(np.asarray(j['GAIAEDR3_RA'], float), np.asarray(j['GAIAEDR3_DEC'], float))
+        off = (i - 1) * 0.35
+        hot = np.asarray(j['Teff'], float) > 6500
+        lo = np.asarray(j['Dist'] - 0 * j['Dist'], float) - np.asarray(j['Dist_lerr'], float)
+        ax.errorbar(p1 + off, j['Dist'], yerr=[j['Dist_lerr'], j['Dist_uerr']], fmt='none', ecolor=C[v], elinewidth=1, alpha=0.6, zorder=3)
+        ax.scatter(p1[hot] + off, j['Dist'][hot], s=34, marker='^', facecolor=C[v], edgecolor='white', linewidth=0.6, zorder=4)
+        ax.scatter(p1[~hot] + off, j['Dist'][~hot], s=30, marker=MARK[v], facecolor=C[v], edgecolor='white', linewidth=0.6,
+                   zorder=4, label=LABEL[v])
+        r = np.asarray(j['Dist'], float) / jet_dist(p1)
+        feh = np.asarray(j['FeH'], float)
+        mem = feh < -1.6        # [Fe/H] > -1.6 stars are likely foreground non-members (audit 1.5)
+        res[v] = dict(n=int(len(j)),
+                      giants=dict(n=int((~hot & mem).sum()), median_ratio=float(np.nanmedian(r[~hot & mem])) if (~hot & mem).any() else None,
+                                  ratios=[round(float(x), 2) for x in r[~hot & mem]]),
+                      bhb=dict(n=int((hot & mem).sum()), median_ratio=float(np.nanmedian(r[hot & mem])) if (hot & mem).any() else None,
+                               ratios=[round(float(x), 2) for x in r[hot & mem]]),
+                      table=[dict(name=str(n), date=str(d), phi1=round(float(a), 2), teff=round(float(tt), 0), logg=round(float(g), 2),
+                                  feh=round(float(f), 2), dist=round(float(dd), 1), ratio=round(float(rr), 2))
+                             for n, d, a, tt, g, f, dd, rr in zip(j['name'], j['date'], p1, j['Teff'], j['logg'], feh, j['Dist'], r)])
+    ax.set_xlabel('$\\phi_1$ (Jet stream longitude) [deg]'); ax.set_ylabel('heliocentric distance [kpc]')
+    ax.set_ylim(0, 70); ax.legend(fontsize=8.5, loc='upper left', ncol=2)
+    ax.set_title('Jet stream distances vs the BHB track (triangles: Teff > 6500 K)')
+    ax = axs[1]
+    for v in V:
+        g = res[v]['giants']['ratios']
+        b = res[v]['bhb']['ratios']
+        x = list(V).index(v)
+        ax.scatter(np.full(len(g), x - 0.12) + np.random.default_rng(1).uniform(-0.05, 0.05, len(g)), g, s=30, marker=MARK[v], facecolor=C[v], edgecolor='white', linewidth=0.6)
+        ax.scatter(np.full(len(b), x + 0.12) + np.random.default_rng(2).uniform(-0.05, 0.05, len(b)), b, s=34, marker='^', facecolor=C[v], edgecolor='white', linewidth=0.6)
+    ax.axhline(1, color=INK2, lw=0.8, zorder=1)
+    ax.axhspan(0.85, 1.15, color=GRID, alpha=0.7, lw=0, zorder=0)
+    ax.set_xlim(-0.6, len(V) - 0.4)
+    ax.set_xticks(range(len(V))); ax.set_xticklabels([LABEL[v].replace(' ', '\n', 1) for v in V], fontsize=8.5)
+    ax.set_ylabel('distance / track'); ax.set_ylim(0.2, 2.2)
+    ax.set_title('Jet members: giants (left) | BHBs (right)')
+    fig.tight_layout(); fig.savefig(outdir + 'jet_distances.png'); plt.close(fig)
+    summ['jet'] = res
+
+
+def fig_dwarfs(V, outdir, summ):
+    fig, axs = plt.subplots(1, 2, figsize=(10, 4.0))
+    res = {}
+    for k, (grp, lit) in enumerate(LIT.items()):
+        ax = axs[k]
+        res[grp] = {}
+        for i, (v, t) in enumerate(V.items()):
+            d = t[(t['cal_group'] == grp) & np.isfinite(np.asarray(t['Dist'], float))]
+            y = np.arange(len(d)) + (i - 1) * 0.22
+            o = np.argsort(np.asarray(d['name']))
+            d = d[o]
+            ax.errorbar(d['Dist'], y, xerr=[d['Dist_lerr'], d['Dist_uerr']], fmt=MARK[v], ms=5, color=C[v],
+                        mec='white', mew=0.5, elinewidth=1, label=LABEL[v])
+            dist = np.asarray(d['Dist'], float); feh = np.asarray(d['FeH'], float)
+            res[grp][v] = dict(n=int(len(d)), median_dist=float(np.nanmedian(dist)) if len(d) else None,
+                               median_ratio=float(np.nanmedian(dist / lit['d'])) if len(d) else None,
+                               median_feh=float(np.nanmedian(feh)) if len(d) else None)
+            ax.set_yticks(np.arange(len(d))); ax.set_yticklabels(d['name'], fontsize=7)
+        ax.axvline(lit['d'], color=INK2, lw=1.2)
+        ax.axvspan(lit['d'] * 0.9, lit['d'] * 1.1, color=GRID, alpha=0.7, lw=0)
+        ax.set_xlabel('distance [kpc]')
+        ax.set_title('%s (literature %.0f kpc)' % (lit['name'], lit['d']))
+    axs[0].legend(fontsize=8.5, loc='lower left')
+    fig.tight_layout(); fig.savefig(outdir + 'dwarf_distances.png'); plt.close(fig)
+    summ['dwarfs'] = res
+
+
+def fig_stability(pairs, outdir, summ):
+    fig, axs = plt.subplots(1, 2, figsize=(10, 4.0))
+    res = {}
+    for k, (name, (a, b, col)) in enumerate(pairs.items()):
+        m = join(a, b, keys='key', table_names=['a', 'b'])
+        ok = np.isfinite(np.asarray(m['Dist_a'], float)) & np.isfinite(np.asarray(m['Dist_b'], float))
+        m = m[ok]
+        r = np.asarray(m['Dist_b'], float) / np.asarray(m['Dist_a'], float)
+        pa, pb = phase_of(Table({'EEP': m['EEP_a']})), phase_of(Table({'EEP': m['EEP_b']}))
+        res[name] = dict(n=int(len(m)), branch_agree=float(np.mean(pa == pb)), frac_dd20=float(np.mean(np.abs(r - 1) > 0.2)),
+                         frac_dd30=float(np.mean(np.abs(r - 1) > 0.3)),
+                         dfeh_mad=float(1.4826 * np.nanmedian(np.abs(np.asarray(m['FeH_b'] - m['FeH_a'], float)))))
+        axs[0].scatter(m['Dist_a'], r, s=22, facecolor=col, edgecolor='white', linewidth=0.6, label='%s (n=%i)' % (name, len(m)), zorder=3)
+    axs[0].set_xscale('log'); axs[0].set_yscale('log'); axs[0].axhline(1, color=INK2, lw=0.8)
+    axs[0].set_yticks([0.33, 0.5, 0.8, 1, 1.25, 2, 3]); axs[0].set_yticklabels(['0.33', '0.5', '0.8', '1', '1.25', '2', '3'])
+    axs[0].yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
+    axs[0].set_ylim(0.3, 3.3); axs[0].set_xlabel('distance, seed 1 [kpc]'); axs[0].set_ylabel('distance seed 2 / seed 1')
+    axs[0].legend(fontsize=8.5); axs[0].set_title('seed-to-seed distance reproducibility')
+    names = list(res)
+    x = np.arange(len(names))
+    for j, (key, lab) in enumerate([('branch_agree', 'same dominant phase'), ('frac_dd20', '|Δd/d| > 20%')]):
+        vals = [res[n][key] for n in names]
+        axs[1].bar(x + (j - 0.5) * 0.36, vals, width=0.34, color=[pairs[n][2] for n in names],
+                   alpha=1.0 if j == 0 else 0.45, edgecolor='white', linewidth=2)
+        for xi, vv in zip(x + (j - 0.5) * 0.36, vals):
+            axs[1].text(xi, vv + 0.02, '%s\n%.0f%%' % (lab, 100 * vv), ha='center', va='bottom', fontsize=7.5, color=INK)
+    axs[1].set_xticks(x); axs[1].set_xticklabels(names, fontsize=8.5); axs[1].set_ylim(0, 1.3)
+    axs[1].set_ylabel('fraction of stars'); axs[1].set_title('branch agreement and distance changes')
+    fig.tight_layout(); fig.savefig(outdir + 'stability.png'); plt.close(fig)
+    summ['stability'] = res
+
+
+def runtimes(versions):
+    out = {}
+    for v in versions:
+        logs = glob.glob(datadir + 'logs/cal/%s/fit_*.out' % v)
+        tot, n = 0.0, 0
+        for f in logs:
+            for m in re.finditer(r'RUN TIME: (\d+):(\d+):([\d.]+)', open(f, errors='ignore').read()):
+                tot += int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)); n += 1
+        out[v] = dict(nfits=n, core_hours=tot / 3600.0)
+    return out
+
+
+if __name__ == '__main__':
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--outdir', default=datadir + 'plots/cal/report/')
+    a = ap.parse_args()
+    os.makedirs(a.outdir, exist_ok=True)
+    cal, R = load(['V0.08', 'V0.09', 'V0.09_s2', 'V0.09_single', 'V0.09_single_s2'])
+    V = {k: R[k] for k in ['V0.08', 'V0.09', 'V0.09_single'] if k in R}
+    h3 = Table.read(H3RCAT)
+    h3 = h3[(h3['FLAG'] == 0)]['GAIAEDR3_ID', 'Teff', 'logg', 'FeH', 'aFe', 'dist_adpt', 'Vrad', 'SNR']
+    h3 = h3[np.unique(h3['GAIAEDR3_ID'], return_index=True)[1]]
+    for c in list(h3.colnames):
+        if c != 'GAIAEDR3_ID':
+            h3.rename_column(c, 'h3_' + c)
+    summ = {}
+    fig_h3(cal, V, h3, a.outdir, summ)
+    fig_jet(V, a.outdir, summ)
+    fig_dwarfs(V, a.outdir, summ)
+    pairs = {}
+    if 'V0.09' in R and 'V0.09_s2' in R:
+        pairs['V0.09 stratified'] = (R['V0.09'], R['V0.09_s2'], C['V0.09'])
+    if 'V0.09_single' in R and 'V0.09_single_s2' in R:
+        pairs['V0.09 single'] = (R['V0.09_single'], R['V0.09_single_s2'], C['V0.09_single'])
+    if pairs:
+        fig_stability(pairs, a.outdir, summ)
+    summ['runtime'] = runtimes(list(R))
+    for v, t in R.items():
+        if 'MS_STATUS' in t.colnames:
+            summ.setdefault('status', {})[v] = {str(k): int(n) for k, n in zip(*np.unique(np.asarray(t['MS_STATUS']).astype(int), return_counts=True))}
+        if 'Inst_R' in t.colnames and np.isfinite(np.asarray(t['Inst_R'], float)).any():
+            ir = np.asarray(t['Inst_R'], float)
+            summ.setdefault('inst_r', {})[v] = dict(median=float(np.nanmedian(ir)), p16=float(np.nanpercentile(ir, 16)), p84=float(np.nanpercentile(ir, 84)))
+        if 'chisq_spec' in t.colnames:
+            summ.setdefault('chi2nu', {})[v] = float(np.nanmedian(np.asarray(t['chisq_spec'], float) / np.asarray(t['nspecpix'], float)))
+    with open(a.outdir + 'summary.json', 'w') as f:
+        json.dump(summ, f, indent=1, default=float)
+    print(json.dumps(summ, indent=1, default=float)[:6000])

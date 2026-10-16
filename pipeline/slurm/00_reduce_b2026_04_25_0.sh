@@ -2,7 +2,7 @@
 #SBATCH -J rb2026_04_25
 #SBATCH -n 8 # Number of cores requested
 #SBATCH -N 1 # Ensure that all cores are on one machine
-#SBATCH -t 05:00:00 # Runtime
+#SBATCH -t 12:00:00 # Runtime
 #SBATCH --mem-per-cpu 4500 # Memory
 #SBATCH -p conroy_priority,shared,itc_cluster # Partition to submit to
 #SBATCH --constraint='intel'
