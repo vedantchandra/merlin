@@ -294,7 +294,7 @@ def fig_jet_production(outdir, summ, newnights=('b2026_04_25', 'b2026_05_22')):
     axs[1].axhline(1, color=INK2, lw=0.8, zorder=1); axs[1].axhspan(0.85, 1.15, color=GRID, alpha=0.7, lw=0, zorder=0)
     axs[1].axvline(-1.6, color=INK2, lw=0.6, ls=':')
     axs[1].set_xlabel('[Fe/H]'); axs[1].set_ylabel('distance / track'); axs[1].set_ylim(0, 2.2)
-    axs[1].set_title('distance ratio vs [Fe/H] (members: [Fe/H] < -1.6)')
+    axs[1].set_title('distance / track vs [Fe/H]')
     fig.tight_layout(); fig.savefig(outdir + 'jet_production.png'); plt.close(fig)
     summ['jet_production'] = res
 
