@@ -49,10 +49,20 @@ class phaseafy(object):
                res = minimize(optfunc, np.array([0.1]), method='BFGS')
                return np.abs(res.fun)
           maxLcirc_vec = np.vectorize(maxLcirc)
-          self.maxLcirc_arr = maxLcirc_vec(np.linspace(-0.175, 0, 1000))
+          # gala's MilkyWayPotential works in kpc, Myr: the grid energies are kpc^2/Myr^2 and
+          # Lcirc is kpc^2/Myr. Store both in the km/s units that Etot and L use below
+          # (previously Etot/1e6 in km^2/s^2 was interpolated on the kpc^2/Myr^2 grid and Lmax
+          # treated as 10^3 kpc km/s, biasing circLz/circLtot low by ~9-13%)
+          kms_per_kpcmyr = (1.0 * u.kpc / u.Myr).to(u.km / u.s).value
+          self.Egrid_kms2 = np.linspace(-0.175, 0, 1000) * kms_per_kpcmyr**2
+          self.maxLcirc_arr = maxLcirc_vec(np.linspace(-0.175, 0, 1000)) * kms_per_kpcmyr
           
 
-     def calcphase(self,outtab, nsamples=50000,verbose=False):
+     def calcphase(self,outtab, nsamples=50000,verbose=False,distsamples=None,vradsamples=None):
+          """Phase-space quantities for one star. If distsamples (kpc) and vradsamples (km/s) are
+          given (equal-weight posterior draws, paired), they are resampled jointly instead of
+          drawing a truncated Gaussian around the distance median, so multimodal distance
+          posteriors propagate correctly."""
           if verbose:
                print('   ... Creating Phase Space Parameters')
 
@@ -134,9 +144,15 @@ class phaseafy(object):
                # PMRAarr  = np.random.normal(loc=outtab['GAIAEDR3_PMRA'], scale=outtab['GAIAEDR3_PMRA_ERROR'], size=nsamples)
                # PMDecarr = np.random.normal(loc=outtab['GAIAEDR3_PMDEC'],scale=outtab['GAIAEDR3_PMDEC_ERROR'],size=nsamples)
 
-               Vradarr  = np.random.normal(loc=outtab['Vrad'],         scale=outtab['Vrad_err'],size=nsamples)
-
-               distmean, diststd = outtab['Dist'],np.nanmean([outtab['Dist_uerr'],outtab['Dist_lerr']])
+               if distsamples is not None and vradsamples is not None and len(distsamples) > 0:
+                    jj = np.random.randint(0, len(distsamples), size=nsamples)
+                    Distarr = np.asarray(distsamples)[jj]
+                    Vradarr = np.asarray(vradsamples)[jj]
+                    distmean, diststd = 1.0, 1.0      # skip the Gaussian branch below
+               else:
+                    Vradarr  = np.random.normal(loc=outtab['Vrad'],         scale=outtab['Vrad_err'],size=nsamples)
+                    distmean, diststd = outtab['Dist'],np.nanmean([outtab['Dist_uerr'],outtab['Dist_lerr']])
+                    Distarr = None
 
                if np.isfinite(distmean) and np.isfinite(diststd):
                     pass
@@ -146,8 +162,9 @@ class phaseafy(object):
                          print('   ... Issue with distance mean/std')
                     return outtab
                try:
-                    a, b = (0.0 - distmean) / diststd, (200.0 - distmean) / diststd
-                    Distarr = truncnorm.rvs(a,b,loc=distmean,scale=diststd,size=nsamples)
+                    if Distarr is None:
+                         a, b = (0.0 - distmean) / diststd, (200.0 - distmean) / diststd
+                         Distarr = truncnorm.rvs(a,b,loc=distmean,scale=diststd,size=nsamples)
                except:
                     if verbose:
                          print('   ... Issue with drawing distances')
@@ -271,10 +288,10 @@ class phaseafy(object):
 
           # do circ calc
           for POTN in self.potentials.keys():
-               Lmax = np.interp(energydict[POTN]['Etot'].value/(1E+6),np.linspace(-0.175,0,1000),self.maxLcirc_arr)
-               outtab['circLz_{0}'.format(POTN)]   = np.nanmean(np.abs(Lz / Lmax)/1000.0)
-               outtab['circLtot_{0}'.format(POTN)] = np.nanmean(np.abs(Ltot / Lmax)/1000.0)
-               outtab['circLz_{0}_err'.format(POTN)]   = np.nanstd(np.abs(Lz / Lmax)/1000.0)
-               outtab['circLtot_{0}_err'.format(POTN)] = np.nanstd(np.abs(Ltot / Lmax)/1000.0)
+               Lmax = np.interp(energydict[POTN]['Etot'].value,self.Egrid_kms2,self.maxLcirc_arr)
+               outtab['circLz_{0}'.format(POTN)]   = np.nanmean(np.abs(Lz / Lmax))
+               outtab['circLtot_{0}'.format(POTN)] = np.nanmean(np.abs(Ltot / Lmax))
+               outtab['circLz_{0}_err'.format(POTN)]   = np.nanstd(np.abs(Lz / Lmax))
+               outtab['circLtot_{0}_err'.format(POTN)] = np.nanstd(np.abs(Ltot / Lmax))
 
           return outtab

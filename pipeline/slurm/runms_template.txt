@@ -6,12 +6,13 @@
 #SBATCH --mem 10000 # Memory
 #SBATCH -p conroy,shared,itc_cluster,sapphire # Partition to submit to
 #SBATCH --constraint='intel'
-#SBATCH -o /n/holystore01/LABS/conroy_lab/Lab/vchandra/mage/logs/{CATALOG}/{VERSION}/%a.out
-#SBATCH -e /n/holystore01/LABS/conroy_lab/Lab/vchandra/mage/logs/{CATALOG}/{VERSION}/%a.err
-#SBATCH --array={ARR1}-{ARR2}
+#SBATCH -o /n/holystore01/LABS/conroy_lab/Lab/vchandra/mage/logs/{CATALOG}/{VERSION}/%A_%a.out
+#SBATCH -e /n/holystore01/LABS/conroy_lab/Lab/vchandra/mage/logs/{CATALOG}/{VERSION}/%A_%a.err
+#SBATCH --array={ARRAY}
 
 source /n/home03/vchandra/miniforge3/etc/profile.d/conda.sh
 conda activate outerhalo
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 
 cd /n/home03/vchandra/outerhalo/08_mage/pipeline/
 echo 'CPU USED: ' 

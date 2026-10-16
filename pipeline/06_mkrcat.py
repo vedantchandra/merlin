@@ -170,6 +170,14 @@ class mkrcat(object):
             "circLtot_pot1_err",
             ])
 
+        # columns written by newer calcpars versions; filled when present in a .pars file
+        self.optcols = (['MS_STATUS', 'nstrata', 'errscale', 'prefit_chi2nu', 'prefit_vrad',
+                         'Vrad_prior_lo', 'Vrad_prior_hi', 'Dist_q05', 'Dist_q95', 'ess']
+                        + ['w_%s' % s for s in ['MS', 'RGB', 'CHeB', 'AGB']]
+                        + ['lnZ_%s' % s for s in ['MS', 'RGB', 'CHeB', 'AGB']]
+                        + ['pw_%s' % s for s in ['MS', 'RGB', 'CHeB', 'AGB']]
+                        + ['Dist_%s' % s for s in ['MS', 'RGB', 'CHeB', 'AGB']])
+
     def filltab(self,rcat_i):
         mjd     = rcat_i['date']
         gaiaID  = rcat_i['GAIAEDR3_ID']
@@ -185,16 +193,21 @@ class mkrcat(object):
         try:
             pars = Table.read(parfile,format='ascii')
         except:
-            #raise
-            print('failed!!!')
+            # no .pars: not fitted (MS_STATUS stays -1)
             return
 
-        #print(pars)
-
-        print('... working on : {0}'.format(parfile))
+        if 'MS_STATUS' in pars.colnames:
+            rcat_i['MS_STATUS'] = int(pars['MS_STATUS'][0])
+        else:
+            rcat_i['MS_STATUS'] = 0          # pre-V0.09 .pars are only written for converged fits
+        if rcat_i['MS_STATUS'] not in (0, 1):
+            return rcat_i                    # status-only .pars, no labels
 
         for nc in self.newcols:
             rcat_i[nc] = pars[nc][0]
+        for nc in self.optcols:
+            if nc in pars.colnames and nc != 'MS_STATUS':
+                rcat_i[nc] = pars[nc][0]
 
         return rcat_i
 
@@ -213,6 +226,41 @@ class mkrcat(object):
         # else:
         #     rcat_i['FLAG'] = 0
 
+
+    # FLAG bits (0 = no warning). Documented in README "rcat FLAG bits".
+    FLAGBITS = {
+        'not_ok':        1,    # MS_STATUS != 0 (not fitted, failed, or missing strata)
+        'vrad_edge':     2,    # Vrad within 20 km/s of its prior bound
+        'prior_wall':    4,    # EEP >= 805, init [Fe/H] <= -3.95, or Age within 0.1 Gyr of 14
+        'bad_chi2':      8,    # chi2_spec/npix > 3 or chi2_phot/nbands > 5
+        'collapsed':    16,    # posterior collapsed (Dist_err/Dist < 1e-3 or ESS < 50)
+        'ruwe':         32,    # Gaia RUWE > 1.4
+        'few_bands':    64,    # fewer than 4 photometric bands
+        'dup':         128,    # lower-S/N repeat epoch of a star
+        'multimodal':  256,    # no evolutionary phase holds >= 80% of the posterior
+    }
+
+    def setflags(self, rcat):
+        B = self.FLAGBITS
+        f = np.zeros(len(rcat), dtype=int)
+        ok = np.asarray(rcat['MS_STATUS']) == 0
+        f[~ok] |= B['not_ok']
+        lo = np.where(np.isfinite(rcat['Vrad_prior_lo']), rcat['Vrad_prior_lo'], -500.0)
+        hi = np.where(np.isfinite(rcat['Vrad_prior_hi']), rcat['Vrad_prior_hi'], 500.0)
+        with np.errstate(invalid='ignore'):
+            f[(rcat['Vrad'] - lo < 20) | (hi - rcat['Vrad'] < 20)] |= B['vrad_edge']
+            f[(rcat['EEP'] >= 805) | (rcat['init_FeH'] <= -3.95) | (rcat['Age'] >= 13.9)] |= B['prior_wall']
+            f[(rcat['chisq_spec'] / rcat['nspecpix'] > 3) | (rcat['chisq_phot'] / rcat['nbands'] > 5)] |= B['bad_chi2']
+            f[(rcat['Dist_err'] / rcat['Dist'] < 1e-3) | (rcat['ess'] < 50)] |= B['collapsed']
+            if 'GAIAEDR3_RUWE' in rcat.colnames:
+                f[rcat['GAIAEDR3_RUWE'] > 1.4] |= B['ruwe']
+            f[ok & (rcat['nbands'] < 4)] |= B['few_bands']
+            f[rcat['dup'] == 2] |= B['dup']
+            pw = np.vstack([rcat['pw_%s' % s] for s in ['MS', 'RGB', 'CHeB', 'AGB']])
+            has = np.all(np.isfinite(pw), axis=0)
+            f[has & (np.nanmax(pw, axis=0) < 0.8)] |= B['multimodal']
+        rcat['FLAG'] = f
+        return rcat
 
     def calcSgr(self,outdict):
         # create Sgr coordinates
@@ -294,8 +342,13 @@ class mkrcat(object):
             else:
                 rcat[nc] = np.nan * len(rcat)
 
-        # make FLAG column
-        rcat['FLAG'] = -1 * np.ones(len(rcat),dtype=int)
+        for nc in self.optcols:
+            rcat[nc] = np.nan * np.ones(len(rcat))
+        rcat['MS_STATUS'] = -1 * np.ones(len(rcat), dtype=int)
+        rcat['nstrata'] = np.zeros(len(rcat), dtype=int)
+
+        # make FLAG column (filled below; see setflags)
+        rcat['FLAG'] = np.zeros(len(rcat),dtype=int)
 
         print('making rcat...')
         # pass each set of PLATEID, FIBERID, MJD to search for pars file
@@ -335,25 +388,18 @@ class mkrcat(object):
 
         # find duplicates and flag lower-SNR duplicates
 
-        # make dup column
+        # duplicates (repeat epochs of the same Gaia source): dup = 1 for the highest-S/N fitted
+        # epoch, 2 for the others, 0 for unique stars
         rcat['dup'] = np.zeros(len(rcat),dtype=int)
+        gid, inv, cnt = np.unique(rcat['GAIAEDR3_ID'], return_inverse=True, return_counts=True)
+        for k in np.where(cnt > 1)[0]:
+            dupind = np.where(inv == k)[0]
+            rcat['dup'][dupind] = 2
+            snr = np.array([rcat['spec_snr'][x] for x in dupind], dtype=float)
+            snr[~np.isfinite(snr)] = -np.inf
+            rcat['dup'][dupind[np.argmax(snr)]] = 1
 
-        # find all dups
-        # dup = np.unique(rcat['GAIAEDR3_ID'],return_inverse=True,return_counts=True)
-        # dupGID = dup[0][dup[-1] > 1]
-
-        # # for dups, figure out max SNR, set dup = 1 otherwise dup =2
-        # for GID in dupGID:
-        #     dupind = np.argwhere(rcat['GAIAEDR3_ID'] == GID).flatten()
-        #     rcat['dup'][dupind] = 2.0
-
-        #     maxsnr = np.argmax([rcat['SNR'][x] for x in dupind]).flatten()
-        #     dupind_max = dupind[maxsnr]        
-        #     rcat['dup'][dupind_max] = 1.0
-
-        # for all dup = 2, set FLAG = 1
-        # cond = rcat['dup'] > 1
-        # rcat['FLAG'][cond] = 1
+        rcat = self.setflags(rcat)
         
         rcat = self.calcSgr(rcat)
         

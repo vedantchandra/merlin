@@ -38,35 +38,52 @@ photbands = ({
     })
 
 from getdata import getdata
+import msconfig
 
-def run(GaiaID=None,version='VX', npoints = 250,catalog = None,
-    acat_id = None):
+from msconfig import samplefile_path, prefit_cache_path
 
-    if GaiaID is not None:
-        data = getdata(GaiaID=GaiaID)
-    if acat_id is not None:
-        data = getdata(acat_id = acat_id)
-        
+_specGM = {}
+def spec_genmod(lsf_mode):
+    """Spectral GenMod for an LSF convention (built once per process)."""
+    if lsf_mode not in _specGM:
+        from minesweeper import genmod
+        GM = genmod.GenMod(lsf_mode=lsf_mode)
+        GM._initspecnn(nnpath=specNN, NNtype=NNtype, Cnnpath=contNN)
+        _specGM[lsf_mode] = GM
+    return _specGM[lsf_mode]
+
+def run(GaiaID=None, date=None, version='VX', npoints=None, catalog=None,
+    acat_id=None, stratum=None):
+    """Fit one observation. `stratum` (msconfig.STRATA key) restricts EEP for stratified
+    versions; it is ignored (full EEP range) for unstratified ones."""
+
+    cfg = msconfig.get_config(version)
+    if catalog is None:
+        catalog = 'mage'
+
+    data = getdata(GaiaID=GaiaID, date=date, acat_id=acat_id, catalog=catalog, res_fac=cfg['res_fac'])
+
     try:
         assert data['phot']
     except AssertionError:
         print('Warning: User did not pass a valid selection criteria')
         raise
 
-    if catalog is None:
-        catalog = 'solo'
+    if npoints is None:
+        npoints = cfg['npoints']
+    npoints = int(npoints)
 
+    if cfg['stratified']:
+        if stratum not in msconfig.STRATA:
+            raise ValueError('version %s is stratified; pass stratum in %s' % (version, msconfig.STRATA_ORDER))
+        eep_lo, eep_hi = msconfig.STRATA[stratum]
+    else:
+        stratum = None
+        eep_lo, eep_hi = msconfig.EEP_RANGE
 
-    samplefile = 'mage_{GAIAID}_{MJD}_{VER}_samp.dat'.format(
-            GAIAID=data['phot']['GAIAEDR3_ID'],
-            MJD=data['phot']['date'],
-            VER=version)
-
-    outputfile = '{OUTDIR}samples/{CATALOG}/{VER}/{SAMPLEFILE}'.format(
-            OUTDIR=outdir,
-            SAMPLEFILE=samplefile,
-            CATALOG = catalog,
-            VER=version)
+    outputfile = samplefile_path(data['phot']['GAIAEDR3_ID'], data['phot']['date'], version, catalog, stratum)
+    print('   ... config %s (base %s): lsf_mode=%s res_fac=%.2f stratum=%s EEP=[%i,%i] nlive=%i seed=%s'
+          % (version, cfg['base'], cfg['lsf_mode'], cfg['res_fac'], stratum, eep_lo, eep_hi, npoints, cfg['seed']))
 
     #print('-- Running survey={0} field={1} mjd={2}'.format('MWM',data['phot']['FIELD'],data['phot']['MJD']))
     print('   ... GaiaEDR3 ID = {0}'.format(data['phot']['GAIAEDR3_ID']))
@@ -85,12 +102,26 @@ def run(GaiaID=None,version='VX', npoints = 250,catalog = None,
     # else:
 
     RVest = 0.0
-    RVrange = 500.0
+    RVrange = cfg['rv_halfwidth'] if not cfg['prefit'] else 500.0
     RVest_src = 'NULL'
+
+    errscale = 1.0
+    if cfg['prefit']:
+        import prefit
+        pf = prefit.run(spec_genmod(cfg['lsf_mode']), data['spec']['wave'], data['spec']['flux'],
+                        data['spec']['ivar'], data['spec']['wresl'],
+                        cachefile=prefit_cache_path(data['phot']['GAIAEDR3_ID'], data['phot']['date'], version, catalog))
+        RVest = pf['vrad']
+        RVrange = cfg['rv_halfwidth']
+        RVest_src = 'prefit'
+        errscale = float(np.sqrt(max(1.0, pf['chi2nu'])))
+        print('   ... spectral errors scaled by %.3f (prefit chi2_nu = %.2f)' % (errscale, pf['chi2nu']))
 
     # get Parallax
     parallax = float(data['phot']['GAIAEDR3_PARALLAX_CORRECTED'])
     parallax_error = float(data['phot']['GAIAEDR3_PARALLAX_ERROR'])
+    if cfg['parallax_floor'] > 0:
+        parallax_error = float(np.sqrt(parallax_error**2 + cfg['parallax_floor']**2))
 
     # get max Av estimate
     Ebv = float(data['phot']['EBV'])
@@ -164,7 +195,7 @@ def run(GaiaID=None,version='VX', npoints = 250,catalog = None,
     
     spec['WAVE']   = specdata['wave']
     spec['FLUX']   = specdata['flux']
-    spec['E_FLUX'] = 1.0/np.sqrt(specdata['ivar'])
+    spec['E_FLUX'] = errscale/np.sqrt(specdata['ivar'])
     spec['WRESL']  = specdata['wresl']
 
     medflux = np.median(spec['FLUX'])
@@ -191,6 +222,11 @@ def run(GaiaID=None,version='VX', npoints = 250,catalog = None,
     inputdict['spec']['obs_eflux'] = spec['E_FLUX']
     inputdict['spec']['modpoly'] = True
     inputdict['spec']['convertair'] = False
+    # set explicitly: MINESweeper's default changed to 'instrumental' on 2026-10-13 (69608ea)
+    inputdict['spec']['lsf_mode'] = cfg['lsf_mode']
+    if cfg['inst_r'] is not None:
+        # Inst_R is then a free scale factor on this per-pixel sigma array
+        inputdict['spec']['wresl_array'] = spec['WRESL']
 
     maxdist = 250000#1000.0/(parallax-10.0*parallax_error). GETS OVERRIDDEN LATER
     #if maxdist < 0.0:
@@ -200,43 +236,41 @@ def run(GaiaID=None,version='VX', npoints = 250,catalog = None,
     print('    ... Building Sampler Options')
 
     # set parameter for sampler
-    inputdict['sampler'] = {}
-    inputdict['sampler']['samplertype'] = 'Static'
-    inputdict['sampler']['samplemethod'] = 'rwalk'
-    # inputdict['sampler']['samplemethod'] = 'unif'
+    inputdict['sampler'] = dict(cfg['sampler'])
     inputdict['sampler']['npoints'] = npoints
-    # inputdict['sampler']['npoints'] = 150
-    inputdict['sampler']['samplerbounds'] = 'multi'
-    inputdict['sampler']['flushnum'] = 1000
-    inputdict['sampler']['delta_logz_final'] = 0.01
-    inputdict['sampler']['bootstrap'] = 0
-    inputdict['sampler']['walks'] = 25
-    # inputdict['sampler']['walks'] = 3
+    if cfg['seed'] is not None:
+        # distinct but reproducible seed per star and stratum
+        sidx = 0 if stratum is None else msconfig.STRATA_ORDER.index(stratum) + 1
+        inputdict['sampler']['seed'] = int((int(data['phot']['GAIAEDR3_ID']) % 100000) * 100 + cfg['seed'] * 10 + sidx)
 
     ############## Priors ################
     print('    ... Building Prior Options')
     inputdict['priordict'] = {}
 
-    inputdict['priordict']['EEP'] = {'pv_uniform':[100,808]}
+    inputdict['priordict']['EEP'] = {'pv_uniform':[eep_lo,eep_hi]}
     inputdict['priordict']['initial_Mass'] = {'pv_uniform':[0.2,3.0]}
     inputdict['priordict']['initial_[Fe/H]'] = {'pv_uniform':[-4.0,0.5]}
     inputdict['priordict']['initial_[a/Fe]'] = {'pv_uniform':[-0.2,0.6]}
     inputdict['priordict']['Dist']   = {'pv_uniform':[max([1.0,mindist]), maxdist]}
-    inputdict['priordict']['Av']     = {'pv_tgaussian':[0.0,3.0*Av,Av,Av*0.15]}
+    inputdict['priordict']['Av']     = msconfig.av_prior(cfg, Av)
 
     #inputdict['priordict']['Age'] = {'uniform':[1.0,17.0]}
-    inputdict['priordict']['Age'] = {'tgaussian':[4.0,14.0,10.0,4]}
+    selection = data['phot']['tdb_selection'] if 'tdb_selection' in data['phot'].colnames else ''
+    if isinstance(selection, bytes):
+        selection = selection.decode()
+    inputdict['priordict']['Age'] = msconfig.age_prior(cfg, str(selection))
     #inputdict['priordict']['Age'] = {'uniform':[4.0,14.0]}
     inputdict['priordict']['Parallax'] =  {'gaussian':[parallax,parallax_error]}
 
-    numpoly = 4
-    coeffarr = [[1.0,0.5],[0.0,0.5],[0.0,0.5]] +[[0.0,0.25] for ii in range(numpoly-3)]
-    inputdict['priordict']['blaze_coeff'] = coeffarr
+    inputdict['priordict']['blaze_coeff'] = [list(c) for c in cfg['blaze']]
     inputdict['priordict']['Vrad'] = {'pv_uniform':[RVest - RVrange, RVest + RVrange]}
     # inputdict['priordict']['Vrot'] = {'pv_tgaussian':[0.0, 200.0, 25.0, 25.0]}
     # inputdict['priordict']['Vrot'] = {'pv_uniform':[0.0, 100.0]}
-    inputdict['priordict']['Vrot'] = {'pv_beta':[1.05,1.5,0.0,250.0]}
-    inputdict['priordict']['Inst_R'] = {'fixed':spec['WRESL']}
+    inputdict['priordict']['Vrot'] = dict(cfg['vrot'])
+    if cfg['inst_r'] is None:
+        inputdict['priordict']['Inst_R'] = {'fixed':spec['WRESL']}
+    else:
+        inputdict['priordict']['Inst_R'] = dict(cfg['inst_r'])
     # inputdict['priordict']['Inst_R'] = {'fixed':3000.0}
 
     inputdict['priordict']['IMF'] = {'IMF_type':'Kroupa'}
@@ -318,6 +352,11 @@ def run(GaiaID=None,version='VX', npoints = 250,catalog = None,
     sys.stdout.flush()
     FS = fitstar.FitMS()
     results = FS.run(inputdict=inputdict)
+    # completion marker: the sample file is written incrementally, so its existence alone does
+    # not mean the run finished
+    with open(outputfile + '.done', 'w') as f:
+        f.write('%s\n' % msconfig.MS_COMMIT)
+    return outputfile
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
@@ -329,10 +368,16 @@ if __name__ == '__main__':
     # parser.add_argument('--FiberID',help='Fiber ID of star',type=int,default=None)
     # parser.add_argument('--mjd',help='MJD of plate to run',type=int,default=None)
     parser.add_argument("--version", "-v", help="run version",type=str,default='VX')
-    parser.add_argument("--npoints", "-n", help="number of dynesty points",type=str,default=500)
+    parser.add_argument('--date',help='observation date (night) of the star',type=str,default=None)
+    parser.add_argument('--catalog',help='catalog',type=str,default='mage')
+    parser.add_argument('--stratum',help='EEP stratum for stratified versions',type=str,default=None)
+    parser.add_argument("--npoints", "-n", help="number of dynesty points",type=int,default=None)
     args = parser.parse_args()
     run(
         acat_id=args.index,
         GaiaID=args.GaiaID,
+        date=args.date,
+        catalog=args.catalog,
+        stratum=args.stratum,
         version=args.version,
         npoints=args.npoints)

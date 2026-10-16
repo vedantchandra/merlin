@@ -10,23 +10,34 @@ import scipy.signal
 
 speedoflight = constants.c / 1000.0
 
-res_fac = 0.5 # increase theoretical resolution to avoid prior edge
+res_fac = 0.5 # legacy default (V0.08): sigma_arc x 0.5. Newer versions pass res_fac from msconfig
 
 datadir = '/n/holystore01/LABS/conroy_lab/Lab/vchandra/mage/'
 
 with open('/n/home03/vchandra/outerhalo/08_mage/pipeline/control/redux.txt', 'r') as file:
     redux = file.read().replace('\n','')
 
-def getdata(GaiaID = None, acat_id = None, date = None,
-                mask_hbeta = False):    
-    
-    acat = Table.read(datadir + 'catalogs/mage_acat.fits')
-    acat = acat.filled(99.0)
-    
-    if acat_id is not None:
+_acat_cache = {}
+
+def _read_acat(catalog):
+    if catalog not in _acat_cache:
+        _acat_cache[catalog] = Table.read(datadir + 'catalogs/%s_acat.fits' % catalog).filled(99.0)
+    return _acat_cache[catalog]
+
+def getdata(GaiaID = None, acat_id = None, date = None, catalog = 'mage',
+                res_fac = res_fac, mask_hbeta = False):
+    """Photometry row + cleaned spectrum for one observation of the `catalog` acat.
+
+    Prefer GaiaID + date: that pair identifies an observation in every catalogue and survives
+    ACAT_ID renumbering. acat_id is looked up within `catalog` itself (sub-catalogue IDs are not
+    mage_acat IDs). wresl is the arc-measured LSF sigma times res_fac."""
+
+    acat = _read_acat(catalog)
+
+    if GaiaID is not None and date is not None:
+        row = acat[(acat['GAIAEDR3_ID'] == int(GaiaID)) & (acat['date'] == date)]
+    elif acat_id is not None:
         row = acat[acat['ACAT_ID'] == acat_id]
-    elif GaiaID is not None and date is not None:
-        row = acat[(acat['GAIAEDR3_ID'] == GaiaID) & (acat['date'] == date)]
     # elif index is not None:
     #     row = acat[acat['ACAT_ID'] == index][0]
     else:
@@ -86,7 +97,7 @@ def getdata(GaiaID = None, acat_id = None, date = None,
     # FUDGE FACTOR 
 
     wresl *= res_fac
-    print('applying res fudge factor')
+    print('LSF: sigma_arc x %.2f' % res_fac)
 
     medflux = np.median(flux)
 

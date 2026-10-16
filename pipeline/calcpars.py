@@ -1,6 +1,6 @@
-from astropy.table import Table
+from astropy.table import Table, vstack
 import numpy as np
-import sys,os,argparse,glob
+import sys,os,argparse,glob,json
 from quantiles import quantile
 
 from scipy import constants
@@ -16,10 +16,10 @@ NNtype = 'LinNet'
 SBlib = '/n/home03/vchandra/software/MS_files/CKC/ckc_R500.h5'
 
 from minesweeper import genmod
-from minesweeper.fastMISTmod import GenMIST 
 
 from getdata import getdata
 from phaseafy import phaseafy
+import msconfig
 
 fwhm_sigma = 2.0*np.sqrt(2.0*np.log(2.0))
 
@@ -47,91 +47,46 @@ photbands = ({
 usedbands_i = list(photbands.keys())
 usedbands = [photbands[x] for x in usedbands_i]
 
-GM = genmod.GenMod() 
-GM._initspecnn(
-    nnpath=specNN,
-    NNtype=NNtype,
-    Cnnpath=contNN)
-GM._initphotnn(
-    usedbands,
-    nnpath=photNN,
-    )
+# one GenMod per LSF convention, so chi2_spec is computed with the LSF the fit used
+_GM = {}
+def get_GM(lsf_mode):
+    if lsf_mode not in _GM:
+        GM = genmod.GenMod(lsf_mode=lsf_mode)
+        GM._initspecnn(nnpath=specNN, NNtype=NNtype, Cnnpath=contNN)
+        GM._initphotnn(usedbands, nnpath=photNN)
+        _GM[lsf_mode] = GM
+    return _GM[lsf_mode]
 
-GMIST = GenMIST(
-    MISTpath=MISTgrid,
-    ageweight=False)
+NONPARS = ['Iter','Agewgt','log(lk)','log(vol)','log(wt)','h','nc','log(z)','delta(log(z))','Pr','stratum_idx']
 
-def bfspec(specdata,bf):
-    spec = {}
-
-    #cond = specdata[2] != 0.0
-    spec['WAVE']   = specdata['wave']
-    spec['FLUX']   = specdata['flux']
-    spec['E_FLUX'] = 1.0/np.sqrt(specdata['ivar'])
-    spec['WRESL']  = specdata['wresl']
-
-    # cond = np.isfinite(spec['FLUX']) & np.isfinite(spec['E_FLUX']) & (spec['LSF'] > 0.0)
-    # spec['WAVE']   = spec['WAVE'][cond]
-    # spec['FLUX']   = spec['FLUX'][cond]
-    # spec['E_FLUX'] = spec['E_FLUX'][cond]
-    # spec['LSF']    = spec['LSF'][cond]
-
-    # # create the WRESL array
-    # spec['WRESL'] = (spec['WAVE'] * spec['LSF']) / speedoflight
-
-    # # cond = (spec['WAVE'] > 3850.0) & (spec['WAVE'] < 8900.0)
-    # # spec['WAVE']   = spec['WAVE'][cond]
-    # # spec['FLUX']   = spec['FLUX'][cond]
-    # # spec['E_FLUX'] = spec['E_FLUX'][cond]
-    # # spec['WRESL']  = spec['WRESL'][cond]
-
-    # # cond = (spec['WAVE'] > 4000.0) & (spec['WAVE'] < 7000.0)
-    # # cond = (spec['WAVE'] > 4455.0) & (spec['WAVE'] < 5645.0)
-    # # cond = (spec['WAVE'] > 5000.0) & (spec['WAVE'] < 5500.0)
-    # cond = (spec['WAVE'] > 4750.0) & (spec['WAVE'] < 5500.0)
-    # spec['WAVE']   = spec['WAVE'][cond]
-    # spec['FLUX']   = spec['FLUX'][cond]
-    # spec['E_FLUX'] = spec['E_FLUX'][cond]
-    # spec['WRESL']  = spec['WRESL'][cond]
-
-    # # mask out Na doublet due to ISM absorption
-    # cond = (spec['WAVE'] < 5850.0) | (spec['WAVE'] > 5950.0)
-    # spec['WAVE']   = spec['WAVE'][cond]
-    # spec['FLUX']   = spec['FLUX'][cond]
-    # spec['E_FLUX'] = spec['E_FLUX'][cond]
-    # spec['WRESL']  = spec['WRESL'][cond]
-
-    # # mask out telluric features
-    # cond = (spec['WAVE'] < 7500.0) | (spec['WAVE'] > 7700.0)
-    # spec['WAVE']   = spec['WAVE'][cond]
-    # spec['FLUX']   = spec['FLUX'][cond]
-    # spec['E_FLUX'] = spec['E_FLUX'][cond]
-    # spec['WRESL']  = spec['WRESL'][cond]
-
-    medflux = np.median(spec['FLUX'])
-    # spec['FLUX']   = spec['FLUX']/medflux
-    # spec['E_FLUX'] = spec['E_FLUX']/medflux
+def bfspec(specdata,bf,GM=None,errscale=1.0):
+    """chi2 of the model at the labels in bf. bf['Inst_R'], if finite, scales the LSF array."""
+    if GM is None:
+        GM = get_GM('legacy')
+    wresl = specdata['wresl']
+    if np.isfinite(bf.get('Inst_R', np.nan)):
+        wresl = wresl * bf['Inst_R']
+    flux = specdata['flux']
+    eflux = errscale / np.sqrt(specdata['ivar'])
 
     ii = 0
     for x in bf.keys():
         if ('pc_' in x) and ('err' not in x):
             ii += 1
 
-    bfpars = [bf['Teff'],bf['log(g)'],bf['[Fe/H]'],bf['[a/Fe]'],bf['Vrad'],bf['Vrot'],np.nan,spec['WRESL']]
+    bfpars = [bf['Teff'],bf['log(g)'],bf['[Fe/H]'],bf['[a/Fe]'],bf['Vrad'],bf['Vrot'],np.nan,wresl]
     bfpcpars = [bf['pc_{}'.format(x)] for x in range(ii)]
-    bfspecpars = bfpars + bfpcpars
+    bfmod = GM.genspec(bfpars + bfpcpars,outwave=specdata['wave'],modpoly=True)
+    bfflux = bfmod[1]
 
-    bfmod = GM.genspec(bfspecpars,outwave=spec['WAVE'],modpoly=True)
-    bfflux = bfmod[1]*medflux
-
-    chisq_spec = np.nansum([((m-d)/s)**2.0 for m,d,s in zip(bfflux,spec['FLUX'],spec['E_FLUX'])])
+    chisq_spec = float(np.nansum(((bfflux - flux) / eflux)**2))
     nspecpix = len(bfflux)
-
-    snr = np.median(spec['FLUX'] / spec['E_FLUX'])
-
+    snr = np.median(flux / (1.0 / np.sqrt(specdata['ivar'])))
     return chisq_spec,nspecpix,snr
 
-def bfphot(phdata,bf):
+def bfphot(phdata,bf,GM=None):
+    if GM is None:
+        GM = get_GM('legacy')
 
     phot = {}
     usedphot = {}
@@ -214,59 +169,152 @@ def bfphot(phdata,bf):
     return chisq_phot,nbands
 
 
-def run(index=None,GaiaID=None,version='VX',catalog = None, acat_id = None):
-    # read in SEGUE data
-    if index is not None:
-        data = getdata(index=index)
-    if GaiaID is not None:
-        data = getdata(GaiaID=GaiaID)
-    if acat_id is not None:
-        data = getdata(acat_id = acat_id)
+
+def _read_samples(path):
     try:
-        assert data['phot']
-    except AssertionError:
-        print('Warning: User did not pass a valid selection criteria')
-        raise
-
-    try:
-        assert data['phot']
-    except AssertionError:
-        print('Warning: User did not pass a valid selection criteria')
-        raise
-
-    if catalog is None:
-        catalog = 'solo'
-
-    photcat = data['phot']
-
-
-    samplefile = 'mage_{GAIAID}_{MJD}_{VER}_samp.dat'.format(
-            GAIAID=data['phot']['GAIAEDR3_ID'],
-            MJD=data['phot']['date'],
-            VER=version)
-
-    samplefile = '{OUTDIR}samples/{CATALOG}/{VER}/{SAMPLEFILE}'.format(
-            OUTDIR=outdir,
-            SAMPLEFILE=samplefile,
-            CATALOG = catalog,
-            VER=version)
-
-    samplefile_gz = samplefile + '.gz'
-
-    try:
+        return Table.read(path, format='ascii')
+    except Exception:
         try:
-            samp = Table.read(samplefile,format='ascii')
-        except:
-            samp = Table.read(samplefile_gz,format='ascii')
-        if samp['delta(log(z))'][-1] > 0.01:
+            return Table.read(path + '.gz', format='ascii')
+        except Exception:
+            return None
+
+
+def combine_strata(gaiaid, date, version, catalog, cfg, planned):
+    """Read the per-stratum sample files and combine them with weights Z_k * (b_k - a_k) / range.
+
+    This is exact for a uniform EEP prior: each stratum's evidence is computed with EEP uniform on
+    [a_k, b_k), so Z_k * (b_k - a_k) / (808 - 100) is that stratum's share of the full-range
+    evidence. Strata the screen skipped are taken to have negligible weight.
+    Returns (combined table with normalised 'Pr', per-stratum info dict, status)."""
+    thr = 1.5 * cfg['sampler']['delta_logz_final']
+    tabs, info = [], {}
+    full = float(msconfig.EEP_RANGE[1] - msconfig.EEP_RANGE[0])
+    for ii, (s, a, b) in enumerate(msconfig.strata_list(cfg)):
+        info[s] = dict(planned=s in planned, done=False, lnZ=np.nan, w=0.0)
+        if s not in planned:
+            continue
+        path = msconfig.samplefile_path(gaiaid, date, version, catalog, s)
+        if not os.path.exists(path + '.done'):
+            continue
+        t = _read_samples(path)
+        if t is None or len(t) == 0 or t['delta(log(z))'][-1] > thr:
+            continue
+        lnZ = float(t['log(z)'][-1])
+        t['stratum_idx'] = ii
+        t['lnw_in'] = t['log(wt)'] - lnZ                    # normalised within-stratum weight
+        t['lnZw'] = lnZ + np.log((b - a) / full)
+        info[s].update(done=True, lnZ=lnZ, lnZw=lnZ + np.log((b - a) / full))
+        tabs.append(t)
+    if not tabs:
+        return None, info, 'no_samples'
+    lnZw = np.array([info[s]['lnZw'] for s in info if info[s]['done']])
+    m = lnZw.max()
+    W = np.exp(lnZw - m); W /= W.sum()
+    for s, w in zip([s for s in info if info[s]['done']], W):
+        info[s]['w'] = float(w)
+    samp = vstack(tabs, metadata_conflicts='silent')
+    wmap = {msconfig.STRATA_ORDER.index(s): info[s]['w'] for s in info if info[s]['done']}
+    samp['Pr'] = np.exp(samp['lnw_in']) * np.array([wmap[k] for k in samp['stratum_idx']])
+    samp['Pr'] /= samp['Pr'].sum()
+    samp.remove_columns(['lnw_in', 'lnZw'])
+    status = 'ok' if all(info[s]['done'] for s in planned) else 'partial_strata'
+    return samp, info, status
+
+
+def write_pars(outfile, outdict):
+    with open(outfile,'w') as ofile:
+        parkeys = list(outdict.keys())
+        for kk in parkeys:
+            ofile.write('{} '.format(kk))
+        ofile.write('\n')
+        for kk in parkeys:
+            v = outdict[kk]
+            if isinstance(v, str) and (v == '' or ' ' in v):
+                v = v.replace(' ', '_') if v else 'none'
+            ofile.write('{} '.format(v))
+
+
+def run(index=None,GaiaID=None,date=None,version='VX',catalog = None, acat_id = None):
+    cfg = msconfig.get_config(version)
+    if catalog is None:
+        catalog = 'mage'
+    data = getdata(GaiaID=GaiaID, date=date, acat_id=acat_id, catalog=catalog, res_fac=cfg['res_fac'])
+    photcat = data['phot']
+    gaiaid, date = photcat['GAIAEDR3_ID'], photcat['date']
+    GM = get_GM(cfg['lsf_mode'])
+
+    outfile = msconfig.parsfile_path(gaiaid, date, version, catalog)
+    os.makedirs(os.path.dirname(outfile), exist_ok=True)
+
+    # define an output dictionary: photcat info first, so a .pars is written on every exit path
+    outdict = {}
+    for nn in photcat.keys():
+        outdict[nn] = photcat[nn]
+    for kk in outdict.keys():
+        if isinstance(outdict[kk],bytes):
+            outdict[kk] = outdict[kk].decode('ascii')
+    outdict['MS_COMMIT'] = msconfig.MS_COMMIT
+
+    # prefit products (V0.09+)
+    errscale = 1.0
+    vrad_lo, vrad_hi = -500.0, 500.0
+    pfpath = msconfig.prefit_cache_path(gaiaid, date, version, catalog)
+    if cfg['prefit'] and os.path.exists(pfpath):
+        with open(pfpath) as f:
+            pf = json.load(f)
+        errscale = float(np.sqrt(max(1.0, pf['chi2nu'])))
+        vrad_lo, vrad_hi = pf['vrad'] - cfg['rv_halfwidth'], pf['vrad'] + cfg['rv_halfwidth']
+        outdict['prefit_chi2nu'] = pf['chi2nu']
+        outdict['prefit_vrad'] = pf['vrad']
+    outdict['errscale'] = errscale
+    outdict['Vrad_prior_lo'] = vrad_lo
+    outdict['Vrad_prior_hi'] = vrad_hi
+
+    if cfg['stratified']:
+        planpath = msconfig.strata_plan_path(gaiaid, date, version, catalog)
+        planned = list(msconfig.STRATA_ORDER)
+        if os.path.exists(planpath):
+            with open(planpath) as f:
+                planned = json.load(f)['fit']
+        samp, sinfo, status = combine_strata(gaiaid, date, version, catalog, cfg, planned)
+        for s in msconfig.STRATA_ORDER:
+            outdict['w_' + s] = sinfo[s]['w'] if s in sinfo else 0.0
+            outdict['lnZ_' + s] = sinfo[s]['lnZ'] if s in sinfo else np.nan
+        outdict['nstrata'] = int(sum(1 for s in sinfo if sinfo[s]['done']))
+        outdict['strata_planned'] = '+'.join(planned)
+        if samp is not None:
+            # combined, normalised samples at the unsuffixed path for compmod/corner/users:
+            # log(wt) = log(Pr) and log(z) = 0, so exp(log(wt) - log(z)[-1]) = Pr as they expect
+            comb = samp.copy()
+            comb['log(wt)'] = np.log(np.clip(comb['Pr'], 1e-300, None))
+            comb['log(z)'] = 0.0
+            comb['delta(log(z))'] = 0.0
+            comb.remove_column('Pr')
+            comb.write(msconfig.samplefile_path(gaiaid, date, version, catalog), format='ascii', overwrite=True)
+    else:
+        samp = _read_samples(msconfig.samplefile_path(gaiaid, date, version, catalog))
+        thr = 0.01 if cfg['base'] == 'V0.08' else 1.5 * cfg['sampler']['delta_logz_final']
+        if samp is None:
+            status = 'no_samples'
+        elif samp['delta(log(z))'][-1] > thr:
             print('CALCPARS: delta(log(z)) DID NOT CONVERGE!')
-            return
-    except:
-        print('CALCPARS: Problem with reading sample file!')
+            status = 'not_converged'
+            outdict['final_dlogz'] = float(samp['delta(log(z))'][-1])
+            samp = None
+        else:
+            status = 'ok'
+            samp['Pr'] = np.exp(samp['log(wt)']-samp['log(z)'][-1])
+
+    outdict['MS_STATUS'] = msconfig.STATUS[status]
+    if samp is None:
+        print('CALCPARS: no usable samples (%s); writing status-only .pars' % status)
+        write_pars(outfile, outdict)
         return
 
-    samp['Pr'] = np.exp(samp['log(wt)']-samp['log(z)'][-1])
+    samp['Pr'] /= np.sum(samp['Pr'])
     samp = samp[samp['Pr'] > 1E-10]
+    samp['Pr'] /= np.sum(samp['Pr'])
 
     samp['Dist'] = samp['Dist']/1000.0
     if 'Para' not in samp.keys():
@@ -274,29 +322,11 @@ def run(index=None,GaiaID=None,version='VX',catalog = None, acat_id = None):
     if 'Age' not in samp.keys():
         samp['Age'] = 10.0**(samp['log(Age)']-9.0)
 
-    fitpars = ([
-        x for x in samp.keys() if x not in 
-        ['Iter','Agewgt','log(lk)','log(vol)','log(wt)','h','nc','log(z)','delta(log(z))','Pr']
-        ])
+    fitpars = [x for x in samp.keys() if x not in NONPARS]
 
     pardict = {}
     for ff in fitpars:
         pardict[ff] = quantile(samp[ff],[0.16,0.5,0.84],weights=samp['Pr'])
-
-    # define an output dictionary
-    outdict = {}
-
-    # add photcat info
-    for nn in photcat.keys():
-        outdict[nn] = photcat[nn]
-
-    # delete OBJID as it is a list
-    # del outdict['OBJID']
-
-    # convert any byte string to ascii
-    for kk in outdict.keys():
-        if isinstance(outdict[kk],bytes):
-            outdict[kk] = outdict[kk].decode('ascii')
 
     # add best fit pars w/ errors
     for ff in pardict.keys():
@@ -305,15 +335,29 @@ def run(index=None,GaiaID=None,version='VX',catalog = None, acat_id = None):
         outdict[ff+'_lerr'] = med - ll
         outdict[ff+'_uerr'] = ul - med
         outdict[ff+'_err']  = (ul - ll)/2.0
+    q = quantile(samp['Dist'], [0.05, 0.95], weights=samp['Pr'])
+    outdict['Dist_q05'], outdict['Dist_q95'] = q[0], q[1]
+
+    # posterior weight by evolutionary phase (also for unstratified fits) and Kish ESS
+    for s in msconfig.STRATA_ORDER:
+        a, b = msconfig.STRATA[s]
+        ins = (samp['EEP'] >= a) & ((samp['EEP'] < b) if s != 'AGB' else (samp['EEP'] <= b))
+        outdict['pw_' + s] = float(np.sum(samp['Pr'][ins]))
+        outdict['Dist_' + s] = float(quantile(samp['Dist'][ins], [0.5], weights=samp['Pr'][ins])[0]) if ins.sum() > 2 else np.nan
+    outdict['ess'] = float(1.0 / np.sum(samp['Pr']**2))
 
     # add log(z) log(wt) log(lk)
-    outdict['lnZ'] = samp['log(z)'][-1]
+    outdict['lnZ'] = float(samp['log(z)'][-1]) if not cfg['stratified'] else float(
+        np.log(np.sum([np.exp(sinfo[s]['lnZw']) for s in sinfo if sinfo[s]['done']])))
     outdict['lnL'] = samp['log(lk)'].max()
     outdict['lnP'] = np.log(samp['Pr'].max())
 
-    # calc chi-sq and add
-    outdict['chisq_spec'],outdict['nspecpix'],outdict['spec_snr'] = bfspec(data['spec'],outdict)
-    outdict['chisq_phot'],outdict['nbands'] = bfphot(data['phot'],outdict)
+    # chi-sq at the maximum-likelihood sample (a self-consistent point; per-parameter medians are
+    # not one, and fall between modes for multimodal posteriors)
+    imax = int(np.argmax(samp['log(lk)']))
+    bf = {ff: float(samp[ff][imax]) for ff in fitpars}
+    outdict['chisq_spec'],outdict['nspecpix'],outdict['spec_snr'] = bfspec(data['spec'],bf,GM=GM,errscale=errscale)
+    outdict['chisq_phot'],outdict['nbands'] = bfphot(data['phot'],bf,GM=GM)
 
     # doing phase-a-fy
     PH = phaseafy()
@@ -332,39 +376,27 @@ def run(index=None,GaiaID=None,version='VX',catalog = None, acat_id = None):
         phpar.append('circLtot_{0}'.format(POTN))
 
     for pp in phpar:
-        outdict[pp] = np.nan 
-        outdict[pp+'_err'] = np.nan 
-    outdict = PH.calcphase(outdict,nsamples=50000,verbose=False)
-
-    outfile = '{OUTDIR}{CATALOG}/{VER}/mage_{GAIAID}_{MJD}_{VER}.pars'.format(
-        OUTDIR=outdir + 'pars/',
-        GAIAID=data['phot']['GAIAEDR3_ID'],
-        MJD=data['phot']['date'],
-        VER=version,
-        CATALOG = catalog)
+        outdict[pp] = np.nan
+        outdict[pp+'_err'] = np.nan
+    # joint (Dist, Vrad) posterior draws, so multimodal distances propagate to the kinematics
+    jj = np.random.default_rng(int(gaiaid) % (2**32)).choice(len(samp), size=20000, p=np.asarray(samp['Pr']))
+    outdict = PH.calcphase(outdict,nsamples=50000,verbose=False,
+                           distsamples=np.asarray(samp['Dist'])[jj], vradsamples=np.asarray(samp['Vrad'])[jj])
 
     print('... writing file to: {0}'.format(outfile))
-
-    with open(outfile,'w') as ofile:
-        parkeys = list(outdict.keys())
-        for kk in parkeys:
-            ofile.write('{} '.format(kk))
-        ofile.write('\n')
-        for kk in parkeys:
-            ofile.write('{} '.format(outdict[kk]))
+    write_pars(outfile, outdict)
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    # parser.add_argument('--survey',help='SEGUE Survey ID',type=str,
-    #     choices=['SEGUE','SEGUE_clusters'],default='SEGUE')
-    # parser.add_argument('--tileID',help='tile ID number',type=int,default=1660)
-    parser.add_argument('--index',help='Index of star in acat',type=int,default=None)
+    parser.add_argument('--index',help='ACAT_ID of star in the catalog',type=int,default=None)
     parser.add_argument('--GaiaID',help='Gaia EDR3 ID of star',type=int,default=None)
-    # parser.add_argument('--FiberID',help='Fiber ID of star',type=int,default=None)
-    # parser.add_argument('--mjd',help='MJD of plate to run',type=int,default=None)
+    parser.add_argument('--date',help='observation date (night)',type=str,default=None)
+    parser.add_argument('--catalog',help='catalog',type=str,default='mage')
     parser.add_argument("--version", "-v", help="run version",type=str,default='VX')
     args = parser.parse_args()
     run(
-        index=args.index,
+        acat_id=args.index,
         GaiaID=args.GaiaID,
+        date=args.date,
+        catalog=args.catalog,
         version=args.version)

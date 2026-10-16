@@ -101,7 +101,9 @@ photbands = ({
     'SDSS_Z':'SDSS_z',
     })
 
-GM = genmod.GenMod() 
+import msconfig
+
+GM = genmod.GenMod(lsf_mode='legacy')   # replaced per run by the version's LSF convention
 GM._initspecnn(
     nnpath=specNN,
     NNtype=NNtype,
@@ -364,16 +366,17 @@ def mkkiel(axkiel,samples):
     axkiel.set_xlabel(r'$T_{eff}$ [K]')
     axkiel.set_ylabel('log(g)')
 
-def run(index=None,GaiaID=None,version='VX',verbose=False,catalog = None,
+def run(index=None,GaiaID=None,date=None,version='VX',verbose=False,catalog = None,
     acat_id = None):
-    # read in SEGUE data
-    # SD = SegueData(survey=survey,tileID=tileID,mjd=mjd)
-
-
-    if GaiaID is not None:
-        data = getdata(GaiaID=GaiaID)
-    if acat_id is not None:
-        data = getdata(acat_id = acat_id)
+    global GM
+    cfg = msconfig.get_config(version)
+    if GM.lsf_mode != cfg['lsf_mode']:
+        GM = genmod.GenMod(lsf_mode=cfg['lsf_mode'])
+        GM._initspecnn(nnpath=specNN, NNtype=NNtype, Cnnpath=contNN)
+        GM._initphotnn([photbands[x] for x in photbands.keys()], nnpath=photNN)
+    if catalog is None:
+        catalog = 'mage'
+    data = getdata(GaiaID=GaiaID, date=date, acat_id=acat_id, catalog=catalog, res_fac=cfg['res_fac'])
     try:
         assert data['phot']
     except AssertionError:
@@ -528,7 +531,13 @@ def run(index=None,GaiaID=None,version='VX',verbose=False,catalog = None,
     samp['Pr'] = np.exp(samp['log(wt)']-samp['log(z)'][-1])
     samp = samp[samp['Pr'] > 1e-10]
     samp['Pr'] = samp['Pr'] / np.sum(samp['Pr'])
-    samp.remove_column('Inst_R')
+    inst_scale = np.nan
+    if 'Inst_R' in samp.colnames:
+        if np.all(np.isfinite(samp['Inst_R'])):
+            inst_scale = float(samp['Inst_R'][np.argmax(samp['log(lk)'])])
+        samp.remove_column('Inst_R')
+    if 'stratum_idx' in samp.colnames:
+        samp.remove_column('stratum_idx')
     sampval = np.lib.recfunctions.structured_to_unstructured(np.array(samp))
     print(np.isnan(sampval).any())
     samp = samp.filled(np.nan)
@@ -552,7 +561,8 @@ def run(index=None,GaiaID=None,version='VX',verbose=False,catalog = None,
         print('... Calcluate BF model')
     bfpcpars = [bf['pc_{}'.format(x)] for x in range(ii)]
     # bfpc  = polycalc(bfpcpars,spec['WAVE'])
-    bfpars = [bf['Teff'],bf['log(g)'],bf['[Fe/H]'],bf['[a/Fe]'],bf['Vrad'],bf['Vrot'],np.nan,spec['WRESL']]
+    wresl_bf = spec['WRESL'] * inst_scale if np.isfinite(inst_scale) else spec['WRESL']
+    bfpars = [bf['Teff'],bf['log(g)'],bf['[Fe/H]'],bf['[a/Fe]'],bf['Vrad'],bf['Vrot'],np.nan,wresl_bf]
     bfspecpars = bfpars + bfpcpars
 
     bfmod = GM.genspec(bfspecpars,outwave=spec['WAVE'],modpoly=True)

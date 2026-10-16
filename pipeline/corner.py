@@ -2,6 +2,7 @@ from astropy.table import Table
 import numpy as np
 import sys,itertools,argparse,glob
 from quantiles import quantile
+import msconfig
 
 import matplotlib
 #matplotlib.use('AGG')
@@ -37,23 +38,17 @@ outdir = datadir
 NNtype = 'LinNet'
 SBlib = '/n/home03/vchandra/software/MS_files/CKC/ckc_R500.h5'
 
-def run(index=None,GaiaID=None,version='VX',catalog=None,
+def run(index=None,GaiaID=None,date=None,version='VX',catalog=None,
     acat_id = None):
-    # read in SEGUE data
-    if index is not None:
-        data = getdata(index=index)
-    if GaiaID is not None:
-        data = getdata(GaiaID=GaiaID)
-    if acat_id is not None:
-        data = getdata(acat_id = acat_id)
+    if catalog is None:
+        catalog = 'mage'
+    data = getdata(GaiaID=GaiaID, date=date, acat_id=acat_id, catalog=catalog, res_fac=msconfig.get_config(version)['res_fac'])
     try:
         assert data['phot']
     except AssertionError:
         print('Warning: User did not pass a valid selection criteria')
         raise
 
-    if catalog is None:
-        catalog = 'solo'
 
     photcat = data['phot']
 
@@ -95,10 +90,14 @@ def run(index=None,GaiaID=None,version='VX',catalog=None,
         'Teff','log(g)','Vrad','Vrot','pc_0','pc_1','pc_2','pc_3','Dist',
         'Para','Av','EEP','Age','initial_[Fe/H]','initial_[a/Fe]','initial_Mass','log(L)'
         ])
+    # a fixed parameter (V0.09: Vrot = 0) has no width to plot; show the free Inst_R scale instead
+    if np.ptp(samp['Vrot']) == 0 and 'Inst_R' in samp.colnames and np.all(np.isfinite(samp['Inst_R'])):
+        pltpars[pltpars == 'Vrot'] = 'Inst_R'
 
     fitpars = ([
         x for x in samp.keys() if x not in 
-        ['Iter','Agewgt','log(lk)','log(vol)','log(wt)','h','nc','log(z)','delta(log(z))','Pr']
+        ['Iter','Agewgt','log(lk)','log(vol)','log(wt)','h','nc','log(z)','delta(log(z))','Pr','stratum_idx']
+        and np.all(np.isfinite(samp[x]))
         ])
 
     pardict = {}
