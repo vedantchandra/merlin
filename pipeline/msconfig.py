@@ -72,9 +72,10 @@ _BASE = {
     ),
 }
 
-# selections that are not old populations get a broad age prior under V0.09
+# selections that are not old populations get a broad age prior under V0.09. The floor is 4 Gyr because the MIST
+# isochrones are unreliable for younger ages (2026-10-17; the calibration run used 1 Gyr, which affected one ylgr star)
 YOUNG_SELECTIONS = ('rvs', 'tell', 'hvs', 'hvs_euclid', 'kd6', 'ylgr')
-YOUNG_AGE = {'uniform': [1.0, 14.0]}
+YOUNG_AGE = {'uniform': [4.0, 14.0]}
 
 
 def get_config(version):

@@ -59,6 +59,7 @@ if __name__ == '__main__':
     parser.add_argument('--arr1', help='start array idx',type=int,default=0)
     parser.add_argument('--arr2', help='end array idx',type=int,default=None)
     parser.add_argument('--sel', help = 'fit only rows with this tdb_selection', type = str, default = None)
+    parser.add_argument('--exclude_sel', help='comma-separated tdb_selections to skip (e.g. wdtiny: MIST has no white dwarfs)', type=str, default=None)
     parser.add_argument('--dates', help='comma-separated nights: fit only rows observed on these dates', type=str, default=None)
     parser.add_argument('--allstrata', help='skip the photometric screen and fit every stratum', type=int, default=0)
     parser.add_argument('--nper', help='fit tasks run serially per array job (keeps the queue small)', type=int, default=3)
@@ -98,6 +99,11 @@ if __name__ == '__main__':
         tsel = np.array([str(x).strip() for x in tab['tdb_selection']])
         sel &= tsel == args.sel
         print('selection %s: %i rows' % (args.sel, sel.sum()))
+
+    if args.exclude_sel is not None:
+        tsel = np.array([str(x).strip() for x in tab['tdb_selection']])
+        sel &= ~np.isin(tsel, args.exclude_sel.split(','))
+        print('excluding selections %s: %i rows left' % (args.exclude_sel, sel.sum()))
 
     if args.dates is not None:
         sel &= np.isin(np.array([str(x) for x in tab['date']]), args.dates.split(','))
@@ -168,7 +174,7 @@ if __name__ == '__main__':
         njob = int(np.ceil(len(fitrows) / args.nper))
         script = fill_template('runms_task_template.txt', dict(
             CATALOG=catalog, VERSION=version, NPOINTS=npoints, TASKLIST=tl, MODE='fit', NPER=args.nper,
-            ARRAY='0-%i%%%i' % (njob - 1, args.maxrun), TIME='%02i:00:00' % min(72, 5 * args.nper),
+            ARRAY='0-%i%%%i' % (njob - 1, args.maxrun), TIME='%02i:00:00' % min(72, max(4, 3 * args.nper)),
             MEM='4000', JOBNAME='MSfit'))
         print('fit array: %i jobs x %i tasks' % (njob, args.nper))
         jid = submit(script, tagbase + '_fit.sh', submit_jobs)

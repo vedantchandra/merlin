@@ -209,7 +209,7 @@ star is fit, so old versions stay reproducible after code or MINESweeper changes
 | Vrot | Beta(1.05, 1.5) on [0, 250] | fixed 0 (the Inst_R scale absorbs LSF mismatch from inside its prior, not at an edge) |
 | Sampler | Static, rwalk, 25 walks, nlive 500, dlogz 0.01, no seed | Static, rslice (5 slices), nlive 400 per stratum, dlogz 0.1, `first_update`, seeded |
 | EEP | one fit over [100, 808] | **stratified**: separate fits over MS [100,454), RGB [454,605), CHeB [605,707), AGB [707,808] |
-| Age | TruncN(10, 4) on [4, 14] | TruncN(12.5, 1.5) on [8, 14]; U[1, 14] for rvs/tell/hvs/ylgr/kd6 |
+| Age | TruncN(10, 4) on [4, 14] | TruncN(12.5, 1.5) on [8, 14]; U[4, 14] for rvs/tell/hvs/hvs_euclid/ylgr/kd6 (MIST unreliable below 4 Gyr) |
 | Av | TruncN(Av_SFD, 0.15 Av_SFD) | TruncN(Av_SFD, max(0.03, 0.3 Av_SFD)) |
 | Vrad | U(±500) | ±150 km/s around a pre-fit velocity (`prefit.py`) |
 | Spectral errors | raw | × √χ²_ν of the pre-fit (V0.08 median χ²_ν was 2.1) |
