@@ -40,6 +40,10 @@ plt.rcParams.update({
 JET_R = np.array([[-0.69798645, 0.61127501, -0.37303856],
                   [-0.62615889, -0.26819784, 0.73211677],
                   [0.34747655, 0.74458900, 0.56995374]])
+# globular-cluster tidal-tail candidates (targets lie 1-44 deg from the clusters): cluster distances from Baumgardt & Vasiliev 2021, [Fe/H] from Harris 1996 (2010 ed.)
+GCS = {'ngc6397': dict(d=2.482, feh=-2.02, name='NGC 6397'), 'ngc5904': dict(d=7.479, feh=-1.29, name='NGC 5904 (M5)'),
+       'ngc1851': dict(d=11.951, feh=-1.18, name='NGC 1851'), 'ngc7089': dict(d=11.693, feh=-1.65, name='NGC 7089 (M2)'),
+       'pal12': dict(d=18.489, feh=-0.85, name='Pal 12')}
 LIT = {'cra2': dict(d=117.5, feh=-2.16, name='Crater 2'), 'sxt': dict(d=86.0, feh=-1.93, name='Sextans')}
 
 
@@ -299,6 +303,118 @@ def fig_jet_production(outdir, summ, newnights=('b2026_04_25', 'b2026_05_22')):
     summ['jet_production'] = res
 
 
+def load_mage(versions=('V0.08', 'V0.09')):
+    """Full mage acat joined to each version's rcat (left join on Gaia ID + date)."""
+    acat = Table.read(datadir + 'catalogs/mage_acat.fits')
+    acat['key'] = ['%d_%s' % (g, d) for g, d in zip(acat['GAIAEDR3_ID'], acat['date'])]
+    acat['sel'] = s(acat['tdb_selection'])
+    base = acat['key', 'name', 'date', 'sel', 'GAIAEDR3_RA', 'GAIAEDR3_DEC']
+    P = {}
+    for v in versions:
+        path = datadir + 'catalogs/mage_rcat_%s_MSG.fits' % v
+        if not os.path.exists(path):
+            continue
+        r = Table.read(path)
+        r['key'] = ['%d_%s' % (g, d) for g, d in zip(r['GAIAEDR3_ID'], r['date'])]
+        r = r[[c for c in ['key', 'Teff', 'logg', 'FeH', 'Dist', 'Dist_lerr', 'Dist_uerr', 'FLAG', 'MS_STATUS', 'EEP',
+                           'GAIAEDR3_PARALLAX', 'GAIAEDR3_PARALLAX_ERROR',
+                           'pw_MS', 'pw_RGB', 'pw_CHeB', 'pw_AGB', 'Inst_R'] if c in r.colnames]]
+        P[v] = join(base, r, keys='key', join_type='left')
+    return P
+
+
+def fig_gcs(P, outdir, summ):
+    """Globular-cluster members: per-star distance / literature and [Fe/H] - literature, per version."""
+    fig, axs = plt.subplots(1, 2, figsize=(10, 4.2))
+    res = {}
+    names = list(GCS)
+    for i, (v, t) in enumerate(P.items()):
+        res[v] = {}
+        for k, g in enumerate(names):
+            m = t[(t['sel'] == g) & np.isfinite(np.asarray(t['Dist'], float))]
+            if not len(m):
+                continue
+            r = np.asarray(m['Dist'], float) / GCS[g]['d']
+            df = np.asarray(m['FeH'], float) - GCS[g]['feh']
+            y = k + (i - 0.5) * 0.3 + np.random.default_rng(k).uniform(-0.08, 0.08, len(m))
+            kw = dict(s=26, marker=MARK.get(v, 'o'), facecolor=C.get(v, INK2), edgecolor='white', linewidth=0.6, zorder=3)
+            axs[0].scatter(r, y, label=LABEL.get(v, v) if k == 0 else None, **kw)
+            axs[1].scatter(df, y, **kw)
+            res[v][g] = dict(n=int(len(m)), median_ratio=float(np.nanmedian(r)), median_dfeh=float(np.nanmedian(df)),
+                             frac_off30=float(np.mean(np.abs(r - 1) > 0.3)))
+    for ax in axs:
+        ax.set_yticks(range(len(names))); ax.set_yticklabels([GCS[g]['name'] for g in names], fontsize=8.5)
+        ax.set_ylim(-0.7, len(names) - 0.3)
+    axs[0].axvline(1, color=INK2, lw=1.0, zorder=1); axs[0].axvspan(0.9, 1.1, color=GRID, alpha=0.7, lw=0, zorder=0)
+    axs[0].set_xscale('log'); axs[0].set_xlim(0.2, 5)
+    axs[0].set_xticks([0.25, 0.5, 1, 2, 4]); axs[0].set_xticklabels(['0.25', '0.5', '1', '2', '4'])
+    axs[0].xaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
+    axs[0].set_xlabel('distance / literature (Baumgardt & Vasiliev 2021)'); axs[0].set_title('GC tidal-tail candidates: distances')
+    axs[1].axvline(0, color=INK2, lw=1.0, zorder=1); axs[1].set_xlim(-1.5, 1.5)
+    axs[1].set_xlabel('[Fe/H] $-$ Harris'); axs[1].set_title('GC tidal-tail candidates: [Fe/H]')
+    axs[0].legend(fontsize=8.5, loc='upper right')
+    fig.tight_layout(); fig.savefig(outdir + 'gc_calibration.png'); plt.close(fig)
+    summ['gcs'] = res
+
+
+def fig_catalog(P, outdir, summ):
+    """Full-catalog V0.09 vs V0.08: distance ratio per selection, and status / FLAG counts."""
+    if 'V0.09' not in P or 'V0.08' not in P:
+        return
+    a, b = P['V0.08'], P['V0.09']
+    ok = np.isfinite(np.asarray(a['Dist'], float)) & np.isfinite(np.asarray(b['Dist'], float))
+    r = np.asarray(b['Dist'], float) / np.asarray(a['Dist'], float)
+    sels = [x for x, n in sorted(zip(*np.unique(np.asarray(a['sel'])[ok], return_counts=True)), key=lambda z: -z[1]) if n >= 5]
+    fig, ax = plt.subplots(figsize=(10, 4.4))
+    res = {}
+    for k, g in enumerate(sels):
+        m = ok & (np.asarray(a['sel']) == g)
+        x = k + np.random.default_rng(k).uniform(-0.25, 0.25, m.sum())
+        ax.scatter(x, r[m], s=12, facecolor=C['V0.09'], edgecolor='white', linewidth=0.4, alpha=0.85, zorder=3)
+        med = np.nanmedian(r[m])
+        ax.plot([k - 0.32, k + 0.32], [med, med], color=INK, lw=1.6, zorder=4)
+        res[g] = dict(n=int(m.sum()), median=float(med), frac_off30=float(np.mean(np.abs(r[m] - 1) > 0.3)))
+    ax.axhline(1, color=INK2, lw=0.8, zorder=1)
+    ax.set_yscale('log'); ax.set_ylim(0.2, 5)
+    ax.set_yticks([0.25, 0.5, 1, 2, 4]); ax.set_yticklabels(['0.25', '0.5', '1', '2', '4'])
+    ax.yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
+    ax.set_xticks(range(len(sels))); ax.set_xticklabels(sels, rotation=60, ha='right', fontsize=8)
+    ax.set_ylabel('distance V0.09 / V0.08'); ax.set_title('full catalog: distance change per selection (bar = median)')
+    fig.tight_layout(); fig.savefig(outdir + 'catalog_dist_change.png'); plt.close(fig)
+    st = np.asarray(b['MS_STATUS']); st = st[np.isfinite(st.astype(float))].astype(int)
+    fl = np.asarray(b['FLAG']); fl = fl[np.isfinite(fl.astype(float))].astype(int)
+    res['_status'] = {str(k): int(n) for k, n in zip(*np.unique(st, return_counts=True))}
+    res['_flagbits'] = {str(1 << i): int(((fl >> i) & 1).sum()) for i in range(9)}
+    res['_n_ok'] = int(ok.sum())
+    res['_all'] = dict(median=float(np.nanmedian(r[ok])), frac_off30=float(np.mean(np.abs(r[ok] - 1) > 0.3)))
+    summ['catalog'] = res
+
+
+def fig_parallax(P, outdir, summ, zp=-0.017):
+    """Parallax consistency: (plx - zp - 1/Dist) / plx_err for stars with plx/err > 5. Parallax is in the likelihood,
+    so this is not independent, but |z| > 3 marks fits that fight their own parallax."""
+    fig, ax = plt.subplots(figsize=(10, 3.8))
+    res = {}
+    bins = np.linspace(-8, 8, 65)
+    for v, t in P.items():
+        plx = np.asarray(t['GAIAEDR3_PARALLAX'], float) - zp
+        err = np.asarray(t['GAIAEDR3_PARALLAX_ERROR'], float)
+        d = np.asarray(t['Dist'], float)
+        m = np.isfinite(plx) & np.isfinite(d) & (plx / err > 5)
+        z = (plx[m] - 1.0 / d[m]) / err[m]
+        ax.hist(np.clip(z, -8, 8), bins=bins, histtype='step', lw=1.8, color=C.get(v, INK2), label='%s (n=%i)' % (LABEL.get(v, v), m.sum()))
+        res[v] = dict(n=int(m.sum()), median_z=float(np.median(z)) if m.any() else None,
+                      frac_abs_gt3=float(np.mean(np.abs(z) > 3)) if m.any() else None,
+                      worst=[str(x) for x in s(t['name'])[m][np.argsort(-np.abs(z))[:8]]])
+    ax.axvline(0, color=INK2, lw=0.8)
+    for x in (-3, 3):
+        ax.axvline(x, color=INK2, lw=0.6, ls=':')
+    ax.set_xlabel('(parallax $-$ 1/distance) / parallax error   [stars with parallax S/N > 5; clipped at $\\pm$8]')
+    ax.set_ylabel('stars'); ax.legend(fontsize=8.5); ax.set_title('parallax consistency of the fitted distances')
+    fig.tight_layout(); fig.savefig(outdir + 'parallax_consistency.png'); plt.close(fig)
+    summ['parallax'] = res
+
+
 def runtimes(versions):
     out = {}
     for v in versions:
@@ -336,6 +452,10 @@ if __name__ == '__main__':
     if pairs:
         fig_stability(pairs, a.outdir, summ)
     fig_jet_production(a.outdir, summ)
+    P = load_mage()
+    fig_gcs(P, a.outdir, summ)
+    fig_catalog(P, a.outdir, summ)
+    fig_parallax(P, a.outdir, summ)
     summ['runtime'] = runtimes(list(R))
     for v, t in R.items():
         if 'MS_STATUS' in t.colnames:
