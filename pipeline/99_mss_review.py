@@ -201,7 +201,10 @@ def main():
     ax.set_xlabel(r'$L_\mathrm{MS}$ [deg]')
     ax.set_ylabel(r'$r_\mathrm{gal}$ [kpc]')
     ax.set_xlim(-125, 0)
-    ax.set_ylim(40, 1.1 * max(T['rgal_new'].max() + T['rgal_new_err'].max(), T['rgal_pub'].max() + 10))
+    ytop = max(T['rgal_new'].max() + T['rgal_new_err'].max(), T['rgal_pub'].max() + 10)
+    if extra.sum():
+        ytop = max(ytop, np.nanmax(np.array(new['R_gal'], float)[extra]))
+    ax.set_ylim(40, 1.08 * ytop)
     ax.axvline(LMS_CUT, ls=':', c='0.5')
     ax.legend(fontsize=8, loc='upper left')
     ax.set_title('Magellanic Stellar Stream members of Chandra+23: %s vs published' % args.new, fontsize=10)
