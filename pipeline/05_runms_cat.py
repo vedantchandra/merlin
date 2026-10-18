@@ -60,6 +60,7 @@ if __name__ == '__main__':
     parser.add_argument('--arr2', help='end array idx',type=int,default=None)
     parser.add_argument('--sel', help = 'fit only rows with this tdb_selection', type = str, default = None)
     parser.add_argument('--exclude_sel', help='comma-separated tdb_selections to skip (e.g. wdtiny: MIST has no white dwarfs)', type=str, default=None)
+    parser.add_argument('--gaiaids', help='comma-separated Gaia EDR3 IDs: fit only these stars', type=str, default=None)
     parser.add_argument('--dates', help='comma-separated nights: fit only rows observed on these dates', type=str, default=None)
     parser.add_argument('--allstrata', help='skip the photometric screen and fit every stratum', type=int, default=0)
     parser.add_argument('--nper', help='fit tasks run serially per array job (keeps the queue small)', type=int, default=3)
@@ -104,6 +105,10 @@ if __name__ == '__main__':
         tsel = np.array([str(x).strip() for x in tab['tdb_selection']])
         sel &= ~np.isin(tsel, args.exclude_sel.split(','))
         print('excluding selections %s: %i rows left' % (args.exclude_sel, sel.sum()))
+
+    if args.gaiaids is not None:
+        sel &= np.isin(np.array(tab['GAIAEDR3_ID'], dtype=np.int64), [int(x) for x in args.gaiaids.split(',')])
+        print('gaiaids: %i rows' % sel.sum())
 
     if args.dates is not None:
         sel &= np.isin(np.array([str(x) for x in tab['date']]), args.dates.split(','))

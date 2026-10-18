@@ -12,6 +12,7 @@ reproduced after code or MINESweeper changes.
 Suffixes on a base version change one setting each, for the calibration tests:
   _s<N>      sampler seed N (default 1), e.g. V0.09_s2
   _single    one unstratified fit over the full EEP range (nlive scaled up to match the cost)
+  _young     the broad YOUNG_AGE prior for every selection (age-prior sensitivity test)
 e.g. V0.09_single_s2.
 """
 import copy
@@ -80,7 +81,7 @@ YOUNG_AGE = {'uniform': [4.0, 14.0]}
 
 def get_config(version):
     """Return the fit configuration dict for a version string (see module docstring)."""
-    m = re.match(r'^(V\d+\.\d+)((?:_single|_s\d+)*)$', version)
+    m = re.match(r'^(V\d+\.\d+)((?:_single|_young|_s\d+)*)$', version)
     if m is None or m.group(1) not in _BASE:
         # unknown versions fall back to the V0.08 behaviour, which is what they were run with
         cfg = copy.deepcopy(_BASE['V0.08'])
@@ -92,6 +93,7 @@ def get_config(version):
     if '_single' in mods:
         cfg['stratified'] = False
         cfg['npoints'] = 1000
+    cfg['young_all'] = '_young' in mods
     s = re.search(r'_s(\d+)', mods)
     if s:
         cfg['seed'] = int(s.group(1))
@@ -100,7 +102,7 @@ def get_config(version):
 
 def age_prior(cfg, selection):
     sel = selection.strip().lower() if isinstance(selection, str) else ''
-    if cfg['base'] != 'V0.08' and sel in YOUNG_SELECTIONS:
+    if cfg['base'] != 'V0.08' and (sel in YOUNG_SELECTIONS or cfg.get('young_all', False)):
         return dict(YOUNG_AGE)
     return dict(cfg['age'])
 
