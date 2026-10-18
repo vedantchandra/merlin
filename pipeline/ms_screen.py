@@ -152,17 +152,34 @@ def screen(row, cfg, selection='', dchi2=DCHI2_SKIP, verbose=True):
         plx_mod = 10 ** (2.0 - mu / 5.0)                 # mas, for d = 10^(mu/5+1) pc
         chi2 = chi2 + ((plx - plx_mod) / eplx) ** 2
 
-    info = {}
-    for s in msconfig.STRATA_ORDER:
-        a, b = msconfig.STRATA[s]
-        ins = (eep >= a) & (eep < b) if s != 'AGB' else (eep >= a) & (eep <= b)
-        if ins.sum() == 0:
-            info[s] = (np.inf, np.nan)
-            continue
-        i = np.argmin(np.where(ins, chi2, np.inf))
-        info[s] = (float(chi2[i]), float(10 ** (mu[i] / 5.0 + 1) / 1000.0))
-    best = min(v[0] for v in info.values())
-    keep = [s for s in msconfig.STRATA_ORDER if info[s][0] - best <= dchi2]
+    def stratum_minima(win):
+        out = {}
+        for s in msconfig.STRATA_ORDER:
+            a, b = msconfig.STRATA[s]
+            ins = (eep >= a) & (eep < b) if s != 'AGB' else (eep >= a) & (eep <= b)
+            ins &= win
+            if ins.sum() == 0:
+                out[s] = (np.inf, np.nan)
+                continue
+            i = np.argmin(np.where(ins, chi2, np.inf))
+            out[s] = (float(chi2[i]), float(10 ** (mu[i] / 5.0 + 1) / 1000.0))
+        return out
+
+    def passing(mins):
+        best = min(v[0] for v in mins.values())
+        return {s for s in msconfig.STRATA_ORDER if mins[s][0] - best <= dchi2}
+
+    info = stratum_minima(np.ones(len(eep), bool))
+    kept = passing(info)
+    # strata needed by the priors the samples will be reweighted to (V0.10+), each screened within its own age range
+    age = lib['age'][sel]
+    for name, p in cfg.get('reweight_priors', {}).items():
+        tlo, thi = list(p.values())[0][:2]
+        extra = passing(stratum_minima((age >= tlo) & (age <= thi))) - kept
+        if extra and verbose:
+            print('   ... kept for the %s prior: %s' % (name, ','.join(sorted(extra))))
+        kept |= extra
+    keep = [s for s in msconfig.STRATA_ORDER if s in kept]
     if verbose:
         print('   ... strata screen (min chi2 [phot+plx], d_kpc at min):')
         for s in msconfig.STRATA_ORDER:

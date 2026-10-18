@@ -546,7 +546,7 @@ def run(index=None,GaiaID=None,date=None,version='VX',verbose=False,catalog = No
 
     fitpars = ([
         x for x in samp.keys() if x not in 
-        ['Iter','Agewgt','log(lk)','log(vol)','log(wt)','h','nc','log(z)','delta(log(z))','Pr']
+        ['Iter','Agewgt','log(lk)','log(vol)','log(wt)','h','nc','log(z)','delta(log(z))','Pr','stratum_idx','log(wt_fit)']
         ])
 
     bf = {}

@@ -57,7 +57,12 @@ def get_GM(lsf_mode):
         _GM[lsf_mode] = GM
     return _GM[lsf_mode]
 
-NONPARS = ['Iter','Agewgt','log(lk)','log(vol)','log(wt)','h','nc','log(z)','delta(log(z))','Pr','stratum_idx']
+NONPARS = ['Iter','Agewgt','log(lk)','log(vol)','log(wt)','h','nc','log(z)','delta(log(z))','Pr','stratum_idx',
+           'Pr_fit','log(wt_fit)']
+
+# parameters also summarised under the fit prior (suffix _U) when a version reports a reweighted prior (V0.10)
+UPARS = {'Dist': 'Dist', 'Age': 'Age', 'EEP': 'EEP', 'Teff': 'Teff', 'log(g)': 'logg', '[Fe/H]': 'FeH',
+         '[a/Fe]': 'aFe', 'initial_Mass': 'initMass'}
 
 def bfspec(specdata,bf,GM=None,errscale=1.0):
     """chi2 of the model at the labels in bf. bf['Inst_R'], if finite, scales the LSF array."""
@@ -222,6 +227,36 @@ def combine_strata(gaiaid, date, version, catalog, cfg, planned):
     return samp, info, status
 
 
+def apply_report_prior(samp, cfg, selection, outdict):
+    """Importance-reweight the combined posterior from the fit age prior to the report prior.
+
+    samp['Pr'] is proportional to L * prior_fit summed over strata, so multiplying by
+    prior_report / prior_fit and renormalising is the same as reweighting each stratum and recombining
+    (the stratum weights Z_k pick up the mean ratio). The fit-prior weights are kept in samp['Pr_fit']."""
+    samp['Pr_fit'] = samp['Pr'] / np.sum(samp['Pr'])
+    if 'reweight_priors' not in cfg:
+        samp['Pr'] = samp['Pr_fit']
+        return samp
+    fit, rep = msconfig.age_prior(cfg, selection), msconfig.report_age_prior(cfg, selection)
+    outdict['age_prior_halo'] = int(rep == cfg['reweight_priors']['halo'])
+    age = 10.0 ** (np.asarray(samp['log(Age)'], float) - 9.0)
+    with np.errstate(invalid='ignore'):
+        lnr = msconfig.lnprior_age(age, rep) - msconfig.lnprior_age(age, fit)
+    r = np.where(np.isfinite(lnr), np.exp(lnr), 0.0)
+    pr = np.asarray(samp['Pr_fit']) * r
+    outdict['rw_mean'] = float(pr.sum())         # <prior ratio> under the fit posterior (0 = no support)
+    if pr.sum() <= 0:
+        # no posterior mass inside the report prior: keep the fit prior and say so (rw_ess = 0 -> FLAG)
+        print('CALCPARS: no posterior support under the report age prior; reporting the fit prior')
+        outdict['rw_ess'] = 0.0
+        samp['Pr'] = samp['Pr_fit']
+        return samp
+    pr /= pr.sum()
+    outdict['rw_ess'] = float(1.0 / np.sum(pr ** 2))
+    samp['Pr'] = pr
+    return samp
+
+
 def write_pars(outfile, outdict):
     with open(outfile,'w') as ofile:
         parkeys = list(outdict.keys())
@@ -271,6 +306,8 @@ def run(index=None,GaiaID=None,date=None,version='VX',catalog = None, acat_id = 
     outdict['Vrad_prior_lo'] = vrad_lo
     outdict['Vrad_prior_hi'] = vrad_hi
 
+    selection = str(outdict.get('tdb_selection', '')).strip()
+
     if cfg['stratified']:
         planpath = msconfig.strata_plan_path(gaiaid, date, version, catalog)
         planned = list(msconfig.STRATA_ORDER)
@@ -284,13 +321,16 @@ def run(index=None,GaiaID=None,date=None,version='VX',catalog = None, acat_id = 
         outdict['nstrata'] = int(sum(1 for s in sinfo if sinfo[s]['done']))
         outdict['strata_planned'] = '+'.join(planned)
         if samp is not None:
+            samp = apply_report_prior(samp, cfg, selection, outdict)
             # combined, normalised samples at the unsuffixed path for compmod/corner/users:
-            # log(wt) = log(Pr) and log(z) = 0, so exp(log(wt) - log(z)[-1]) = Pr as they expect
+            # log(wt) = log(Pr) and log(z) = 0, so exp(log(wt) - log(z)[-1]) = Pr as they expect.
+            # Pr is under the report prior; log(wt_fit) keeps the fit-prior weights for reweighting to other priors
             comb = samp.copy()
             comb['log(wt)'] = np.log(np.clip(comb['Pr'], 1e-300, None))
+            comb['log(wt_fit)'] = np.log(np.clip(comb['Pr_fit'], 1e-300, None))
             comb['log(z)'] = 0.0
             comb['delta(log(z))'] = 0.0
-            comb.remove_column('Pr')
+            comb.remove_columns(['Pr', 'Pr_fit'])
             comb.write(msconfig.samplefile_path(gaiaid, date, version, catalog), format='ascii', overwrite=True)
     else:
         samp = _read_samples(msconfig.samplefile_path(gaiaid, date, version, catalog))
@@ -305,6 +345,7 @@ def run(index=None,GaiaID=None,date=None,version='VX',catalog = None, acat_id = 
         else:
             status = 'ok'
             samp['Pr'] = np.exp(samp['log(wt)']-samp['log(z)'][-1])
+            samp = apply_report_prior(samp, cfg, selection, outdict)
 
     outdict['MS_STATUS'] = msconfig.STATUS[status]
     if samp is None:
@@ -313,8 +354,9 @@ def run(index=None,GaiaID=None,date=None,version='VX',catalog = None, acat_id = 
         return
 
     samp['Pr'] /= np.sum(samp['Pr'])
-    samp = samp[samp['Pr'] > 1E-10]
+    samp = samp[(samp['Pr'] > 1E-10) | (samp['Pr_fit'] > 1E-10)]
     samp['Pr'] /= np.sum(samp['Pr'])
+    samp['Pr_fit'] /= np.sum(samp['Pr_fit'])
 
     samp['Dist'] = samp['Dist']/1000.0
     if 'Para' not in samp.keys():
@@ -345,6 +387,19 @@ def run(index=None,GaiaID=None,date=None,version='VX',catalog = None, acat_id = 
         outdict['pw_' + s] = float(np.sum(samp['Pr'][ins]))
         outdict['Dist_' + s] = float(quantile(samp['Dist'][ins], [0.5], weights=samp['Pr'][ins])[0]) if ins.sum() > 2 else np.nan
     outdict['ess'] = float(1.0 / np.sum(samp['Pr']**2))
+
+    # the same summaries under the fit prior (V0.10: U[4,14]), for reweighting checks and young-population use
+    if 'reweight_priors' in cfg:
+        for ff, nn in UPARS.items():
+            ll, med, ul = quantile(samp[ff], [0.16, 0.5, 0.84], weights=samp['Pr_fit'])
+            outdict[nn + '_U'], outdict[nn + '_U_lerr'], outdict[nn + '_U_uerr'] = med, med - ll, ul - med
+        q = quantile(samp['Dist'], [0.05, 0.95], weights=samp['Pr_fit'])
+        outdict['Dist_U_q05'], outdict['Dist_U_q95'] = q[0], q[1]
+        for s in msconfig.STRATA_ORDER:
+            a, b = msconfig.STRATA[s]
+            ins = (samp['EEP'] >= a) & ((samp['EEP'] < b) if s != 'AGB' else (samp['EEP'] <= b))
+            outdict['pw_%s_U' % s] = float(np.sum(samp['Pr_fit'][ins]))
+        outdict['ess_U'] = float(1.0 / np.sum(samp['Pr_fit']**2))
 
     # add log(z) log(wt) log(lk)
     outdict['lnZ'] = float(samp['log(z)'][-1]) if not cfg['stratified'] else float(

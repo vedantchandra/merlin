@@ -96,7 +96,7 @@ def run(index=None,GaiaID=None,date=None,version='VX',catalog=None,
 
     fitpars = ([
         x for x in samp.keys() if x not in 
-        ['Iter','Agewgt','log(lk)','log(vol)','log(wt)','h','nc','log(z)','delta(log(z))','Pr','stratum_idx']
+        ['Iter','Agewgt','log(lk)','log(vol)','log(wt)','h','nc','log(z)','delta(log(z))','Pr','stratum_idx','log(wt_fit)']
         and np.all(np.isfinite(samp[x]))
         ])
 

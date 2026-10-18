@@ -8,6 +8,9 @@ reproduced after code or MINESweeper changes.
   get_config('V0.08')  -> the configuration V0.08 was run with (legacy LSF x 0.5, rwalk, one fit)
   get_config('V0.09')  -> EEP-stratified fits, instrumental LSF with a free Inst_R scale, Vrot = 0,
                           halo age prior, spectral error rescaling, CCF velocity prior, seed 1
+  get_config('V0.10')  -> V0.09 with the broad U[4,14] Gyr age prior for every selection. Population age
+                          priors (halo, Magellanic, ...) are applied afterwards by importance reweighting
+                          the stratified samples (calcpars), so one fit serves every prior
 
 Suffixes on a base version change one setting each, for the calibration tests:
   _s<N>      sampler seed N (default 1), e.g. V0.09_s2
@@ -17,6 +20,8 @@ e.g. V0.09_single_s2.
 """
 import copy
 import re
+
+import numpy as np
 
 DATADIR = '/n/holystore01/LABS/conroy_lab/Lab/vchandra/mage/'
 
@@ -78,6 +83,13 @@ _BASE = {
 YOUNG_SELECTIONS = ('rvs', 'tell', 'hvs', 'hvs_euclid', 'kd6', 'ylgr')
 YOUNG_AGE = {'uniform': [4.0, 14.0]}
 
+# V0.10: identical to V0.09 except the fit prior is U[4,14] for everyone (2026-10-18). Under the halo prior the
+# sampler never visits < 8 Gyr, so no other age prior can be reached from those samples; U[4,14] covers them all
+_BASE['V0.10'] = dict(copy.deepcopy(_BASE['V0.09']), age=dict(YOUNG_AGE))
+# target priors the V0.10 samples are reweighted to. The strata screen keeps any stratum that survives under the fit
+# prior OR under one of these (an old CHeB solution can lose to a young one under U[4,14] yet dominate under 'halo')
+_BASE['V0.10']['reweight_priors'] = {'halo': dict(_BASE['V0.09']['age'])}
+
 
 def get_config(version):
     """Return the fit configuration dict for a version string (see module docstring)."""
@@ -105,6 +117,28 @@ def age_prior(cfg, selection):
     if cfg['base'] != 'V0.08' and (sel in YOUNG_SELECTIONS or cfg.get('young_all', False)):
         return dict(YOUNG_AGE)
     return dict(cfg['age'])
+
+
+def report_age_prior(cfg, selection):
+    """Age prior the default (unsuffixed) catalog columns are reported under. This is the fit prior, except for
+    versions fitted under one broad prior and reweighted afterwards (V0.10), which report the V0.09 assignment:
+    U[4,14] for YOUNG_SELECTIONS and the halo prior for everything else."""
+    if 'reweight_priors' not in cfg:
+        return age_prior(cfg, selection)
+    sel = selection.strip().lower() if isinstance(selection, str) else ''
+    if sel in YOUNG_SELECTIONS:
+        return dict(YOUNG_AGE)
+    return dict(cfg['reweight_priors']['halo'])
+
+
+def lnprior_age(age, prior):
+    """MINESweeper's (unnormalised) age prior at age [Gyr]; -inf outside its bounds."""
+    age = np.asarray(age, float)
+    if 'uniform' in prior:
+        lo, hi = prior['uniform']
+        return np.where((age >= lo) & (age <= hi), 0.0, -np.inf)
+    lo, hi, mu, sig = prior['tgaussian']
+    return np.where((age >= lo) & (age <= hi), -0.5 * ((age - mu) / sig) ** 2, -np.inf)
 
 
 def av_prior(cfg, Av):

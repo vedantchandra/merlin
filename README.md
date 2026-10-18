@@ -217,7 +217,26 @@ star is fit, so old versions stay reproducible after code or MINESweeper changes
 | Parallax | Gaia σ | √(σ² + 0.015²) mas |
 
 Suffixes change one setting for tests: `_s<N>` (seed N), `_single` (one unstratified fit over the
-full EEP range, nlive 1000), e.g. `V0.09_single_s2`. Unknown versions fall back to V0.08.
+full EEP range, nlive 1000), `_young` (U[4, 14] age prior for every selection), e.g.
+`V0.09_single_s2`. Unknown versions fall back to V0.08.
+
+**V0.10 = V0.09 fitted under U[4, 14] for every star, with the age prior applied afterwards.** The
+spectra and photometry barely constrain age, so the age prior sets the luminosity (and distance) of
+giants: on the calibrators U[4, 14] puts old giants ~9% too far (Cra 2 1.07, Sextans 1.05 vs 0.99,
+0.97 under the halo prior) and lets 6/19 Jet BHBs jump to ~4 Gyr main-sequence solutions. Fitting
+once under the broad prior and importance-reweighting the samples (`calcpars.apply_report_prior`,
+weights × π_report/π_fit) reproduces direct halo-prior fits to 1.8% in distance with no bias, and
+puts 97% of stars in the same phase (`99_ageprior.py`; report
+https://claude.ai/artifact/7R67tFwuA7mwMkJ4HxHoet). This only works in that direction: halo-prior
+samples have no support below 8 Gyr. So in V0.10:
+- the default (unsuffixed) columns use the V0.09 assignment (halo prior TruncN(12.5, 1.5) on [8, 14],
+  U[4, 14] for the young selections; `age_prior_halo` = 1/0), so V0.10 is a drop-in for V0.09;
+- `*_U` columns (Dist, Age, EEP, Teff, logg, FeH, aFe, initMass, `pw_*_U`, `ess_U`) give the fit-prior
+  (U[4, 14]) posterior; `rw_ess` and `rw_mean` describe the reweighting (FLAG bit 512 if `rw_ess` < 50);
+- the combined sample file carries `log(wt)` under the report prior and `log(wt_fit)` under U[4, 14],
+  so any other age prior (Magellanic, [Fe/H]-dependent, ...) is a reweighting, not a refit;
+- the strata screen keeps any stratum that passes under U[4, 14] *or* under a target prior
+  (`reweight_priors` in `msconfig`), so every stratum a halo-prior fit would use is sampled.
 
 **Why stratify.** MagE's 4800–5500 Å spectra constrain log g weakly and most targets have no useful
 parallax, so at fixed Teff/[Fe/H] MIST offers several luminosity solutions (MS/SGB, RGB, CHeB/HB,
@@ -288,6 +307,7 @@ renames columns to be IDL-safe (`[Fe/H]→FeH`, `log(g)→logg`, `initial_→ini
 | 6 | 64 | fewer than 4 photometric bands |
 | 7 | 128 | lower-S/N repeat epoch (`dup` = 2) |
 | 8 | 256 | multimodal: no evolutionary phase holds ≥ 80% of the posterior |
+| 9 | 512 | V0.10+: age-prior reweighting ESS < 50 (`rw_ess` = 0: no support, fit prior reported) |
 
 ### Calibration sample (`99_make_cal_acat.py`, `99_calreport.py`)
 
@@ -344,12 +364,12 @@ track of Ferguson et al. 2022 ((m−M) = 17.45 − 0.014 φ₁), and the Crater 
   nights, and the four 2026 Bonaca nights are reduced at `v0`. The duplicate
   night `b2024_03_31` is excluded from spall (see Known issues); spall has
   883 rows. Five older `b2022_*` Bonaca nights have raw data but no reduction.
-- MINESweeper: `V0.08` (legacy, unstratified) is the last full-catalog run;
-  `mage_rcat_V0.08_MSG.fits` was rebuilt in October 2026 without the
-  duplicate night. `V0.09` (EEP-stratified, see above) was validated on the
-  calibration sample (`cal_acat`, 88 rows) in October 2026 and run on the Jet
-  stream selection of `mage_acat`. Validation report:
-  `plots/cal/report/` (`99_calreport.py`).
+- MINESweeper: `V0.09` (EEP-stratified, see above) was validated on the
+  calibration sample (`cal_acat`, 88 rows) and run on the full catalog in
+  October 2026 (864/864 `MS_STATUS` 0; `mage_rcat_V0.09_MSG.fits`).
+  Validation report: `plots/cal/report/` (`99_calreport.py`). `V0.10`
+  (U[4, 14] fit + reweighting, see above) was submitted for `mage` and `cal`
+  on 2026-10-18. `V0.08` (legacy, unstratified) is kept for comparison.
 - The `ut2403*`/`ut2404*`/`ut2405*` zips in `data/` are the source archives
   for the four reduced `b2024_*` nights and can be ignored.
 - 2026 Bonaca nights (observing logs and plans sit at the night level next

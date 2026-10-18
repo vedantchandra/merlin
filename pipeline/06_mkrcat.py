@@ -176,7 +176,12 @@ class mkrcat(object):
                         + ['w_%s' % s for s in ['MS', 'RGB', 'CHeB', 'AGB']]
                         + ['lnZ_%s' % s for s in ['MS', 'RGB', 'CHeB', 'AGB']]
                         + ['pw_%s' % s for s in ['MS', 'RGB', 'CHeB', 'AGB']]
-                        + ['Dist_%s' % s for s in ['MS', 'RGB', 'CHeB', 'AGB']])
+                        + ['Dist_%s' % s for s in ['MS', 'RGB', 'CHeB', 'AGB']]
+                        # V0.10+: reported prior (1 = halo) and reweighting diagnostics, and fit-prior (U[4,14]) summaries
+                        + ['age_prior_halo', 'rw_mean', 'rw_ess', 'ess_U', 'Dist_U_q05', 'Dist_U_q95']
+                        + ['%s_U%s' % (p, e) for p in ['Dist', 'Age', 'EEP', 'Teff', 'logg', 'FeH', 'aFe', 'initMass']
+                           for e in ['', '_lerr', '_uerr']]
+                        + ['pw_%s_U' % s for s in ['MS', 'RGB', 'CHeB', 'AGB']])
 
     def filltab(self,rcat_i):
         mjd     = rcat_i['date']
@@ -238,6 +243,7 @@ class mkrcat(object):
         'few_bands':    64,    # fewer than 4 photometric bands
         'dup':         128,    # lower-S/N repeat epoch of a star
         'multimodal':  256,    # no evolutionary phase holds >= 80% of the posterior
+        'reweight':    512,    # V0.10+: age-prior reweighting has ESS < 50 (0: no support, fit prior reported)
     }
 
     def setflags(self, rcat):
@@ -259,6 +265,8 @@ class mkrcat(object):
             pw = np.vstack([rcat['pw_%s' % s] for s in ['MS', 'RGB', 'CHeB', 'AGB']])
             has = np.all(np.isfinite(pw), axis=0)
             f[has & (np.nanmax(pw, axis=0) < 0.8)] |= B['multimodal']
+            if 'rw_ess' in rcat.colnames:
+                f[np.isfinite(rcat['rw_ess']) & (rcat['rw_ess'] < 50)] |= B['reweight']
         rcat['FLAG'] = f
         return rcat
 
