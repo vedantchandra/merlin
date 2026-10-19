@@ -373,6 +373,7 @@ track of Ferguson et al. 2022 ((m−M) = 17.45 − 0.014 φ₁), and the Crater 
 - Magellanic Stellar Stream: `99_mss_review.py` (C23 members vs current fits), `99_mss_candidates.py`
   (C23 selection on the full catalog, V0.10 `*_U` values) and `99_mss_orbits.py` (agama MW+LMC orbits from
   the streamsub potential; Orphan-Chenab comparison with the Koposov+23 track). Outputs in `plots/mss/`.
+  Write-up, results and the plan for adding SDSS-V: [`science/MSS.md`](science/MSS.md).
 - The `ut2403*`/`ut2404*`/`ut2405*` zips in `data/` are the source archives
   for the four reduced `b2024_*` nights and can be ignored.
 - 2026 Bonaca nights (observing logs and plans sit at the night level next
