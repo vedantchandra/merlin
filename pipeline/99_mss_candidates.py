@@ -134,12 +134,14 @@ STYLE = dict(field=dict(s=10, c='0.82', lw=0, zorder=0),
              other=dict(marker='s', s=34, facecolor='none', edgecolor='0.35', linewidth=0.9, zorder=2))
 
 
-def legend_handles(ax):
+def legend_handles(ax, track=None):
     cm = plt.get_cmap('viridis')(0.6)
     h = [ax.scatter([], [], **STYLE['field'], label=r'MagE, $d_U > 50$ kpc'),
          ax.scatter([], [], c=[cm], **STYLE['c23'], label='Chandra+23 member'),
          ax.scatter([], [], c=[cm], **STYLE['prom'], label='new promising candidate'),
          ax.scatter([], [], **STYLE['other'], label='passes stated cuts only')]
+    if track is not None:
+        h += ax.plot([], [], label='Orphan-Chenab (Koposov+23)', **TRACK_STYLE)
     return h
 
 
@@ -167,10 +169,23 @@ def plot_points(ax, t, x, y, xe=None, ye=None):
     return sc
 
 
-def fig_angmom(t, CL, path):
+TRACK_STYLE = dict(c='C3', lw=2.0, alpha=0.75, zorder=1)
+
+
+def plot_track(ax, track, x, y, label=None):
+    """Orphan-Chenab track (dict of arrays from 99_mss_orbits.py); dotted where extrapolated."""
+    if track is None:
+        return
+    for m, ls in [(~track['extrap'], '-'), (track['extrap'], ':')]:
+        xx, yy = np.where(m, track[x], np.nan), np.where(m, track[y], np.nan)
+        ax.plot(xx, yy, ls=ls, label=label if ls == '-' else None, **TRACK_STYLE)
+
+
+def fig_angmom(t, CL, path, track=None):
     fig, axs = plt.subplots(1, 2, figsize=(12, 5.2), sharey=True)
     for ax, xk, xl in [(axs[0], 'LZ_U', r'$L_Z$'), (axs[1], 'LY_U', r'$L_Y$')]:
         sc = plot_points(ax, t, xk, 'LX_U', xe=xk.replace('_U', '_err_U'), ye='LX_err_U')
+        plot_track(ax, track, xk, 'LX_U', label='Orphan-Chenab (Koposov+23)')
         ax.axhline(LX_CUT, c='C3', ls='--', lw=1.2)
         for k, mk in [('LMC', 'P'), ('SMC', 'X')]:
             ax.scatter(CL[k]['L'][{'LZ_U': 2, 'LY_U': 1}[xk]], CL[k]['L'][0], marker=mk, s=150, c='C1',
@@ -187,7 +202,7 @@ def fig_angmom(t, CL, path):
     axs[0].set_ylabel(r'$L_X$ [$10^3$ kpc km s$^{-1}$]')
     axs[0].set_ylim(-45, 28)
     label_promising(axs[0], t, 'LZ_U', 'LX_U')      # names on one panel only; the L_Y panel is crowded
-    axs[0].legend(handles=legend_handles(axs[0]), fontsize=8, loc='upper left', framealpha=0.9)
+    axs[0].legend(handles=legend_handles(axs[0], track), fontsize=8, loc='upper left', framealpha=0.9)
     axs[0].set_title(r'candidates also need $L_\mathrm{MS} < %.0f^\circ$ and $V_\mathrm{GSR} < 0$; grey = all other stars'
                      % LMS_CUT, fontsize=9)
     cb = fig.colorbar(sc, ax=axs, pad=0.01, fraction=0.03)
@@ -197,10 +212,11 @@ def fig_angmom(t, CL, path):
     plt.close(fig)
 
 
-def fig_sky(t, CL, path):
+def fig_sky(t, CL, path, track=None):
     fig, axs = plt.subplots(2, 1, figsize=(11, 8), sharex=True, gridspec_kw=dict(height_ratios=[1.15, 1]))
     ax = axs[0]
     sc = plot_points(ax, t, 'L_MS', 'B_MS')
+    plot_track(ax, track, 'L_MS', 'B_MS', label='Orphan-Chenab (Koposov+23)')
     for k, mk in [('LMC', 'P'), ('SMC', 'X')]:
         ax.scatter(CL[k]['L_MS'], CL[k]['B_MS'], marker=mk, s=150, c='C1', edgecolor='k', zorder=7)
         ax.annotate(k, (CL[k]['L_MS'], CL[k]['B_MS']), xytext=(7, 4) if k == 'LMC' else (6, -16),
@@ -211,11 +227,12 @@ def fig_sky(t, CL, path):
     ax.set_ylim(-45, 75)
     ax.set_xlim(-150, 40)
     label_promising(ax, t, 'L_MS', 'B_MS')
-    ax.legend(handles=legend_handles(ax), fontsize=8, loc='upper left', ncol=2, framealpha=0.9)
+    ax.legend(handles=legend_handles(ax, track), fontsize=8, loc='upper left', ncol=2, framealpha=0.9)
     ax.set_title(r'on-sky, Magellanic Stream coordinates (Nidever+08); $B_\mathrm{MS}=0$ is the H I stream axis',
                  fontsize=9)
     ax = axs[1]
     plot_points(ax, t, 'L_MS', 'Dist_U', ye=None)
+    plot_track(ax, track, 'L_MS', 'Dist_U')
     for m in [np.asarray(t['c23']), np.asarray(t['promising'])]:
         ax.errorbar(np.asarray(t['L_MS'])[m], np.asarray(t['Dist_U'])[m],
                     yerr=[np.asarray(t['Dist_U_lerr'])[m], np.asarray(t['Dist_U_uerr'])[m]], fmt='none',

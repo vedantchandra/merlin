@@ -364,12 +364,15 @@ track of Ferguson et al. 2022 ((m−M) = 17.45 − 0.014 φ₁), and the Crater 
   nights, and the four 2026 Bonaca nights are reduced at `v0`. The duplicate
   night `b2024_03_31` is excluded from spall (see Known issues); spall has
   883 rows. Five older `b2022_*` Bonaca nights have raw data but no reduction.
-- MINESweeper: `V0.09` (EEP-stratified, see above) was validated on the
-  calibration sample (`cal_acat`, 88 rows) and run on the full catalog in
-  October 2026 (864/864 `MS_STATUS` 0; `mage_rcat_V0.09_MSG.fits`).
-  Validation report: `plots/cal/report/` (`99_calreport.py`). `V0.10`
-  (U[4, 14] fit + reweighting, see above) was submitted for `mage` and `cal`
-  on 2026-10-18. `V0.08` (legacy, unstratified) is kept for comparison.
+- MINESweeper: **`V0.10` is the default catalog** (`catalogs/mage_rcat_V0.10_MSG.fits`, with a
+  collaborator-facing `catalogs/README_mage_rcat_V0.10.md`): U[4, 14] fit for every star, the halo prior
+  applied by reweighting in the unsuffixed columns, U[4, 14] values in `*_U` (see above). Against V0.09:
+  1.7% distance scatter, no bias (the V0.09 seed-to-seed scatter is 1.8%); calibrators Cra 2 0.99,
+  Sextans 0.96, Jet 0.99. `V0.09` (EEP-stratified, halo prior fitted directly) is kept, as is `V0.08`
+  (legacy, unstratified). Validation report: `plots/cal/report/` (`99_calreport.py`, V0.09).
+- Magellanic Stellar Stream: `99_mss_review.py` (C23 members vs current fits), `99_mss_candidates.py`
+  (C23 selection on the full catalog, V0.10 `*_U` values) and `99_mss_orbits.py` (agama MW+LMC orbits from
+  the streamsub potential; Orphan-Chenab comparison with the Koposov+23 track). Outputs in `plots/mss/`.
 - The `ut2403*`/`ut2404*`/`ut2405*` zips in `data/` are the source archives
   for the four reduced `b2024_*` nights and can be ignored.
 - 2026 Bonaca nights (observing logs and plans sit at the night level next
