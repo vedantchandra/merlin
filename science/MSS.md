@@ -221,6 +221,57 @@ Notes:
 - krieg names stars by Gaia ID; `99_mss_sdss5.jname` builds MagE-style names from RA/Dec.
 - Two different stars can share a name prefix: the Fornax field has two "j0240m3403" stars.
 
+## Re-analysis: four independent axes (MagE + SDSS-V, 2026-10-21)
+
+Report: https://claude.ai/artifact/5bC5jNDEwJetKnCv3KutTv (private until shared). Scripts, in order (`slurm/99_mss2.sh <script>`
+runs any of them on 16 cores; outputs in `<datadir>/plots/mss2/`):
+
+| script | does | output |
+|---|---|---|
+| `99_mss2_mock.py` | LMC debris forward model: Plummer tracers (a = 5/10/15 kpc) in an isotropic DF in the LMC potential, released 3.5 Gyr ago, integrated forward in the streamsub MW+LMC potential | `mock_lmc_debris.fits` |
+| `99_mss2_sample.py` | parent sample: MagE V0.10 (U columns) + SDSS-V V0.40 (×1.088), d_U > 40 kpc, one row per Gaia source; Monte Carlo L, orbital pole and angle to the LMC pole, V_GSR and reflex-corrected PMs in MS coordinates (percentile errors); satellites; Orphan–Chenab | `mss2_parent.fits` |
+| `99_mss2_orbits.py` | 100 draws per star: f_bound (inside r_J), f_bound2 (2 r_J), f_close, r_LMC,min; central orbits + LMC/SMC tracks for plots | `mss2_orbits.fits`, `mss2_orbit_tracks.npz` |
+| `99_mss2_analysis.py` | axes, kinematic-method evaluation, gradient fit, classes | `mss2_scored.fits`, `mss2_members.fits`, `mss2_summary.json` |
+| `99_mss2_figures.py` | Mollweide with H I, MS grid and past orbits; along-stream panels; methods; chemistry | `mss2_*.png` |
+
+H I: Nidever+10 column-density map from github.com/dnidever (dnidever.github.io/magstream), gridded in MS coordinates at
+`<datadir>/aux/ms_hi/` (README there; use log N_HI >= 19 for "gas present").
+
+Axes:
+- **sky**: L_MS < −20°, outside the Clouds' periphery (> 25° from the LMC, > 12° from the SMC), and inside the mock's 90%
+  (L_MS, B_MS) region or within 15° of H I.
+- **kinematics**:
+  - strong: pole θ < 40°, θ_84 < 60°, f_bound > 0.1, V_GSR < 50;
+  - plausible: θ < 40° and (f_bound > 0.1 or mock kinematic HDR > 0.1).
+- **distance**: within 2σ of the gradient fitted to anchors + C23. The fit uses a mixture with the empirical field
+  distance distribution as background and the Gaussian truncated at 40 kpc.
+- **chemistry**: Δ[α/Fe] from each survey's own halo sequence; uninformative below [Fe/H] = −1.8.
+
+Classes:
+- **gold**: all four axes with strong kinematics;
+- **silver**: sky + strong kinematics + one of distance / chemistry, or plausible kinematics with all other axes
+  and α-poor chemistry;
+- **bronze**: sky, plausible kinematics and distance, not LMC-bound.
+
+Results:
+- **Classes**: gold 33 (8 C23, 2 MagE V0.10 candidates, 7 SDSS-V V0.40 candidates, 16 new), silver 5, bronze 62.
+  8 gold stars are within 6σ of Orphan–Chenab (`orphan_ambig`).
+- **Methods**, on 11 C23 members (no Orphan) against 3,635 off-stream control stars:
+  - C23 effective cut: 11/11 recovered, 0.6% of control pass.
+  - Pole < 40° & (f_bound > 0.1 or mock): 9/11, 0% of control.
+  - f_bound > 0.1: 9/11, 0.3%.
+  - C23-like pericentre < 60 kpc: 7/11, 30% of control (useless).
+  - Tuned L_X cut: L_X < −5, |L_Y| < 10, V_GSR < 0.
+- **Gradient**: d(−50°) = 72 ± 4 kpc, slope 0.01 ± 0.24 kpc/deg, intrinsic σ 17 ± 5 kpc. The C23 members alone give
+  −0.32 ± 0.18 kpc/deg (C23: −0.5 ± 0.2).
+- **Gas offset**: among gold + silver, metal-poor stars ([Fe/H] < −1.5) sit at median |B_MS| 23° against 12° for
+  metal-rich ones (C23's ~20° offset).
+- **Bronze / Pisces Plume**: 68 stars pass sky and plausible kinematics but are never LMC-bound, at d ≈ 42–62 kpc
+  (L_MS −95° to −45°). This is the Pisces Plume region (Belokurov+19, LMC wake?).
+- **magcloud V0.35 is not usable as a chemical reference**: its Cloud giants are α-*richer* than the halo below
+  [Fe/H] = −1.5 (0.33–0.37 against 0.21), opposite to APOGEE. Worth checking in krieg.
+- **No Leading Arm candidates** pass the strong kinematic test.
+
 ## Open questions / next steps
 
 - Add the SMC (or LMC+SMC) to the orbit model to test the far trailing stream (L_MS < −80°), where the LMC-only
@@ -228,7 +279,7 @@ Notes:
 - Decide whether j2212m3352 and j2159m2729 belong to Orphan–Chenab: the Koposov+23 [Fe/H] distribution at the far
   end and a joint orbit fit would help.
 - Spectroscopic follow-up of j0050m5253, j0151m4027 and j2321p0543 (MagE), and j2104m5338, j1956m6254 (SDSS-V).
-- Refit the SDSS-V candidates under U[4, 14] (`99_mss_sdss5_refit.py`, ~3,000 stars, ~10 A100-h) to replace
+- Refit the gold/silver/bronze SDSS-V stars under U[4, 14] (`99_mss_sdss5_refit.py`, ~3,000 stars, ~10 A100-h) to replace
   `U_SCALE`.
 - Lower `D_MIN` for SDSS-V: ~11,300 clean stars lie beyond 30 kpc, and the MSS selection has only been tuned
   beyond 50 kpc.
