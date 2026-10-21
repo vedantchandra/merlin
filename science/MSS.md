@@ -4,7 +4,7 @@ Working notes for revisiting the Magellanic Stellar Stream of Chandra et al. 202
 [arXiv:2306.15719](https://arxiv.org/abs/2306.15719)) with the current MINESweeper fits, extending the
 search to the full MagE catalog, testing membership with orbits, and checking for confusion with the
 Orphan–Chenab stream. Written 2026-10-19. The plan is to add SDSS-V halo stars to the same search
-(see [Adding SDSS-V](#adding-sdss-v)).
+(see [SDSS-V](#sdss-v-krieg-v040)).
 
 Report with figures: https://claude.ai/artifact/2Jc49E1a3d9tZguiYVT3YT (private until shared).
 
@@ -18,6 +18,8 @@ All in `pipeline/`; outputs go to `<datadir>/plots/mss/` (`<datadir>` = `/n/holy
 | `99_ageprior.py` | age-prior test on calibrators and the 13 members (halo prior vs U[4,14] vs reweighted) | `plots/ageprior/` |
 | `99_mss_candidates.py [--version V0.10]` | C23 selection on the full catalog with the uniform-age-prior (`*_U`) values; angular momenta recomputed from `Dist_U` | `mss_candidates_V0.10_U.fits`, `mss_angmom_*.png`, `mss_sky_*.png`, `mss_feh_afe_*.png` |
 | `99_mss_orbits.py [--nmc 200]` | agama MW+LMC orbits (LMC-bound fraction) and the Orphan–Chenab comparison; redraws the sky and angular-momentum figures with the Orphan–Chenab track | `mss_orbits_V0.10_U.fits`, `mss_orbits_*.png`, `mss_orphan_*.png`, `orphan_chenab_track_K23.fits` |
+| `99_mss_sdss5.py [--nfield 300] [--reuse_orbits 1]` | the same selection, orbits and Orphan–Chenab match on the SDSS-V krieg V0.40 rcat, plotted with the MagE results (see [SDSS-V](#sdss-v-krieg-v040)) | `mss_sdss5_V0.40.fits`, `mss_*_mage_sdss5.png` |
+| `99_mss_sdss5_refit.py prep/fit/summarize` | **not run**: GPU refits of SDSS-V stars under U[4, 14] with krieg's fitter (patches fastms's GALAGE age parameters) | `<datadir>/sdss5_mss/` |
 
 Run `99_mss_candidates.py` before `99_mss_orbits.py`, because the latter imports the former's selection. The orbit
 script takes about 3 min with `OMP_NUM_THREADS=4` (305 stars × 200 draws × 3.5 Gyr). Both run in the `outerhalo`
@@ -137,28 +139,87 @@ anyway (12 Gyr), so both priors give 147 kpc.
   `99_mss_candidates.py` overwrites them without it.
 - The rcat kinematic columns are halo-prior; never mix them with `Dist_U`.
 
-## Adding SDSS-V
+## SDSS-V (krieg V0.40)
 
-The krieg pipeline (`outerhalo/09_sdss5`) fits BOSS spectra with MINESweeper and writes an rcat with the same kind
-of columns. To add its stars:
+`99_mss_sdss5.py` runs the MagE selection on `sdss5/catalogs/mwmhalo_clean_rcat_V0.40.0_MSG.fits` (208,678 stars;
+krieg `README.md` and `V040_REPORT.md`) and merges the result with the MagE tables for the figures. It needs the
+MagE outputs above (`mss_orbits_V0.10_U.fits`, `orphan_chenab_track_K23.fits`). Run time is ~4 min on 8 cores
+once the orbits are cached (`--reuse_orbits 1`, default); the first run integrates ~580 stars.
 
-1. **Common input table.** The MSS scripts need, per star: `GAIAEDR3_ID`, RA/Dec, `GAIAEDR3_PMRA/PMDEC` with errors
-   and `PMRA_PMDEC_CORR`, `Vrad`/`Vrad_err`, a distance with asymmetric errors, `V_gsr`, `FeH`, `aFe`, `logg`,
-   `Teff`, phase weights if any, a quality flag and a `survey` column. `99_mss_candidates.load()` is where to
-   generalise: read both rcats, map columns, deduplicate by Gaia ID (prefer MagE for overlaps, or the
-   higher-S/N spectrum), and keep `survey` for plotting.
-2. **Same age prior.** Use uniform-age-prior distances for SDSS-V too, or reweight krieg's samples to U[4, 14] (or
-   both catalogs to a common prior). Mixed priors would mix ~5–10% distance-scale differences into L_X. Check what
-   age prior the krieg production version uses before merging.
-3. **RV zero point.** Compare MagE and BOSS RVs for stars in both surveys, and look for an offset before merging
-   V_GSR.
-4. **Distance reach.** BOSS halo targets mostly lie inside 50 kpc. Consider lowering the `D_MIN = 50` cut (and
-   the Orphan–Chenab comparison then becomes relevant along the whole stream, which sits at 17–50 kpc), but keep
-   the C23-style selection, which was tuned on > 50 kpc stars.
-5. **Selection function.** As the two distance groups at L_MS ≈ −40° show, target selection shapes the
-   distance distribution. Record each SDSS-V carton alongside the MagE `tdb_selection`.
-6. Rerun `99_mss_candidates.py` then `99_mss_orbits.py`. The orbit test and Orphan–Chenab match are per-star and
-   need no changes.
+**Catalog and cleanliness.** krieg has one 0/1 `FLAG`, set for any of:
+- NaN labels;
+- redchi_spec > 5, or > 1.5 at S/N < 40;
+- redchi_phot > 5;
+- RUWE > 1.5;
+- log g > 4.5 or Teff > 7000 K (so **no BHBs**);
+- `smc_conv == 0`;
+- `smc_vrad_edge`;
+- `RV_SRC` not 1 or 2 (no usable calibrated RV);
+- the lower-S/N duplicate.
+
+`Vrad` is the calibrated full-spectrum RV. Error floors (6% distance, 0.07 [Fe/H], 0.06 [α/Fe]) are already in the
+errors. "Clean" excludes the Magellanic Cloud fields. The sample is `FLAG == 0` with a finite `Vrad`.
+
+**Distances.** V0.40 uses the GALAGE prior, whose age term beyond ~30 kpc is the halo component,
+TruncN(12, 2) on [8, 14] Gyr; there are no uniform-prior columns. The posteriors have no support below 8 Gyr, so
+they cannot be reweighted to U[4, 14]. On the 78 stars in both surveys beyond 40 kpc:
+- V0.40 distance vs MagE halo-prior: −2.5%, scatter 13%; vs MagE `Dist_U`: −10%;
+- [Fe/H] −0.02 ± 0.18;
+- Teff −4 ± 42 K;
+- Vrad −2.8 ± 6.3 km/s.
+
+So SDSS-V distances are multiplied by `U_SCALE` = median(Dist_U/Dist) of MagE halo-prior stars beyond 50 kpc
+(1.088, scatter 0.027 in ln; stored in the table header). The selection is also rerun on the unscaled distances
+(`promising_halo`). The proper fix is `99_mss_sdss5_refit.py`, deliberately not run yet.
+
+**Extra cuts for SDSS-V**, beyond the MagE "promising" definition:
+- `FLAG == 0`;
+- not within a known satellite (`SATELLITES`; dSphs to ~1.5 tidal radii, clusters 0.3°);
+- not consistent with Orphan–Chenab;
+- σ(L_X) < 10 and L_Y > −10 (C23's excised star had σ(L_X) = 11.1; members have σ ≤ 8.9 and L_Y ≥ −8.5).
+
+**Fornax passes the MSS cuts** (L_X ≈ −12, L_Y ≈ −1), and so would any distant Fornax-like object.
+
+**Results** (`mss_sdss5_V0.40.fits`):
+- 3,726 clean stars with d_U > 50 kpc; 79 are also in MagE.
+- 85 pass the MagE "promising" cuts and are not in MagE. Of these, 41 are Fornax and 1 Sculptor, 7 match
+  Orphan–Chenab, 9 have FLAG = 1 and 13 have poor or non-Clouds L. **14 new candidates** remain.
+- f_bound: field (300 random stars at L_MS < −15°) 0 of 300 above 0.5; Fornax median 0.12; Orphan–Chenab stars
+  that pass the cuts median 0.86; new candidates median 0.29, 6 above 0.5.
+- Re-observed C23 members: j2104m5109 (d_U 53, f_bound 0.64), j2212m3352 (61, consistent with Orphan–Chenab
+  again), j2236m1253 (94). Re-observed MagE candidates j0203p0359 (V_GSR +10 again) and j0214m3231 (160 kpc,
+  σ(L_X) 15) stay weak.
+
+| star | rating | d_U | [Fe/H] | [α/Fe] | L_MS, B_MS | f_bound | why |
+|---|---|---|---|---|---|---|---|
+| j2104m5338 | strong | 64 | −2.00 | 0.39 | −34, −36 | 0.71 | L_X + σ < cut; 2.5° from C23 member j2104m5109 and chemically similar |
+| j1956m6254 | strong | 63 | −2.10 | 0.38 | −19, −39 | 0.62 | closest candidate to the Clouds along the stream |
+| j2329m1735 | plausible | 52 | −1.07 | 0.29 | −73, −7 | 0.57 | below 50 kpc on unscaled distances |
+| j0153m0948 | plausible | 60 | −0.46 | 0.06 | −67, 28 | 0.52 | metal-rich, α-poor; 28° off the H I axis |
+| j2308m3951 | plausible | 59 | −2.19 | 0.29 | −52, −17 | 0.52 | not on the Orphan–Chenab track (Δφ₂ 11.5°, ΔV_GSR 68) |
+| j2158m5013 | MSS or Orphan? | 57 | −2.34 | 0.17 | −41, −29 | 0.71 | on the Orphan–Chenab sky track but 1.46× farther and 44 km/s off, like C23's metal-poor members |
+| j2211m2146 | chemistry only | 55 | −0.62 | −0.19 | −73, −26 | 0.01 | most α-poor star; never bound |
+| j2312m0548 | candidate (far-trailing) | 74 | −2.72 | 0.20 | −85, −8 | 0.10 | L_X −25.0 ± 4.4 |
+| j2325m0509 | candidate (far-trailing) | 73 | −1.28 | −0.03 | −85, −4 | 0.37 | α-poor, on the H I axis; S/N 7 |
+| j2353m0650 | candidate (far-trailing) | 65 | −1.40 | −0.04 | −81, 2 | 0.21 | α-poor, on the H I axis |
+| j2319p1514 | candidate (far-trailing) | 87 | −1.75 | 0.11 | −105, 1 | 0.00 | on the H I axis |
+| j2250m0008 | weak | 83 | −1.07 | 0.13 | −92, −11 | 0.00 | V_GSR −3 |
+| j2358p0749 | weak | 73 | −2.12 | 0.12 | −95, 7 | 0.00 | V_GSR ≈ 0 |
+| j0209p2027 | weak | 75 | −1.88 | −0.01 | −101, 41 | 0.00 | 41° off the H I axis |
+
+Notes:
+- **Orphan–Chenab is well populated in SDSS-V** at L_MS −40° to −70°, B_MS ≈ −28°: 25 clean stars beyond 50 kpc
+  match it, 20 of them targeted as distant K giants (only 1 from the `gaiastreams` carton). They pass within 6–20 kpc of the LMC and are often
+  "bound", so f_bound can't separate the two populations there.
+- Three stars at RA ≈ 2h50, Dec ≈ +11° (j0251p1100, j0253p1112, j0256p1115; 60–68 kpc) share L_Y ≈ −25 to −33.
+  They fail the L_Y > −10 test; they may be a separate structure.
+- Stated-cut stars with f_bound > 0.5 that fail an effective cut: j2242m5502 ([Fe/H] −0.64, 0.92, L_Y 4.4),
+  j0041m4522 (0.67, L_Y 8.2), j2144m5019 (0.65, L_X −8.0).
+
+**Gotchas**
+- krieg `FLAG` is not a bitmask.
+- krieg names stars by Gaia ID; `99_mss_sdss5.jname` builds MagE-style names from RA/Dec.
+- Two different stars can share a name prefix: the Fornax field has two "j0240m3403" stars.
 
 ## Open questions / next steps
 
@@ -166,5 +227,10 @@ of columns. To add its stars:
   model is uninformative.
 - Decide whether j2212m3352 and j2159m2729 belong to Orphan–Chenab: the Koposov+23 [Fe/H] distribution at the far
   end and a joint orbit fit would help.
-- Spectroscopic follow-up of j0050m5253, j0151m4027 and j2321p0543.
+- Spectroscopic follow-up of j0050m5253, j0151m4027 and j2321p0543 (MagE), and j2104m5338, j1956m6254 (SDSS-V).
+- Refit the SDSS-V candidates under U[4, 14] (`99_mss_sdss5_refit.py`, ~3,000 stars, ~10 A100-h) to replace
+  `U_SCALE`.
+- Lower `D_MIN` for SDSS-V: ~11,300 clean stars lie beyond 30 kpc, and the MSS selection has only been tuned
+  beyond 50 kpc.
+- BHBs: krieg's FLAG drops Teff > 7000 K, so distant SDSS-V BHBs are not in the search.
 - Check the b2024_03_30 night (possible wrong star on the slit for j0954m1020 and j0849m2935).
