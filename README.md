@@ -370,10 +370,9 @@ track of Ferguson et al. 2022 ((m−M) = 17.45 − 0.014 φ₁), and the Crater 
   1.7% distance scatter, no bias (the V0.09 seed-to-seed scatter is 1.8%); calibrators Cra 2 0.99,
   Sextans 0.96, Jet 0.99. `V0.09` (EEP-stratified, halo prior fitted directly) is kept, as is `V0.08`
   (legacy, unstratified). Validation report: `plots/cal/report/` (`99_calreport.py`, V0.09).
-- Magellanic Stellar Stream: `99_mss_review.py` (C23 members vs current fits), `99_mss_candidates.py`
-  (C23 selection on the full catalog, V0.10 `*_U` values) and `99_mss_orbits.py` (agama MW+LMC orbits from
-  the streamsub potential; Orphan-Chenab comparison with the Koposov+23 track). Outputs in `plots/mss/`.
-  Write-up, results and the plan for adding SDSS-V: [`science/MSS.md`](science/MSS.md).
+- Magellanic Stellar Stream: the MSS analysis (all `99_mss*` scripts, write-ups and outputs) moved on 2026-10-26 to a local
+  folder in the krieg checkout, `09_sdss5/pipeline/nb/outskirts/` (README there; not in either git repo); outputs in
+  `/n/holystore01/LABS/conroy_lab/Lab/vchandra/sdss5/outskirts/`. It still reads the MagE catalogs from here.
 - The `ut2403*`/`ut2404*`/`ut2405*` zips in `data/` are the source archives
   for the four reduced `b2024_*` nights and can be ignored.
 - 2026 Bonaca nights (observing logs and plans sit at the night level next

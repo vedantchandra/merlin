@@ -281,7 +281,7 @@ def main():
     fig.savefig(args.outdir + 'reweight_validation.png', dpi=150)
 
     # fig 3: MSS L_MS vs r_gal for C23, halo prior, U[4,14]
-    rv = Table.read(DATADIR + 'plots/mss/mss_c23_review_V0.09.fits')
+    rv = Table.read('/n/holystore01/LABS/conroy_lab/Lab/vchandra/sdss5/outskirts/mss/mss_c23_review_V0.09.fits')   # MSS outputs moved to krieg nb/outskirts
     rv = {int(r['gid']): r for r in rv}
     import astropy.coordinates as coord
     import astropy.units as u
