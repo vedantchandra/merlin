@@ -37,6 +37,7 @@ catalogs/xgall/mage_xgall_<i>.fits
    │  03_merge_acat.py
    ▼
 catalogs/mage_acat.fits        (spall + photometry, ACAT_ID assigned)
+   │  07_telluric_rv.py   [per-exposure telluric RV zero points → catalogs/rvtell/spectra_tell.fits]
    │  05_runms_cat.py → 04_runms_star.py   [SLURM array, one star per task]
    │       runMS.py → calcpars.py → compmod.py → corner.py
    ▼
@@ -282,6 +283,37 @@ sets σ_arc(λ) from `control/res_sigma_p.txt` × the version's `res_fac`.
 MINESweeper is the local `dynesty3` fork at `~/software/MINESweeper`; `msconfig.MS_COMMIT`
 records the commit validated with (da6fdb8 adds the optional sampler seed / `first_update`).
 
+### 07 — Telluric RV zero points (`07_telluric_rv.py`; V0.11+)
+
+MagE has no simultaneous wavelength reference, and slit centring and arc-to-science drift shift each exposure by a
+few km/s: MINESweeper RVs of cool standards scatter by 3.5 km/s about Gaia DR3 and the same star varies by ~4 km/s
+between visits. The O2 A (7586–7700 Å, order 8) and B (6864–6920 Å, order 9) bands enter the slit with the starlight,
+so their shift measures the exposure's offset.
+
+```bash
+python 07_telluric_rv.py --build-template                   # median of 40 hot telluric-standard exposures
+sbatch --array=0-3 slurm/07_telluric_rv.sh                  # measure every exposure (~1 min per task)
+python 07_telluric_rv.py --collate                          # -> catalogs/rvtell/spectra_tell.fits
+python 05b_calcpars.py --catalog mage --version V0.11 --submit   # calcpars only, V0.10 samples, corrected Vrad
+python 06_mkrcat.py --catalog=mage --version=V0.11
+```
+
+Each exposure's band is divided by a linear continuum in the observatory frame (wavelengths / `VEL_CORR`) and fitted
+with the template shifted by v and raised to a power (airmass), on a velocity grid; A and B are combined by inverse
+variance (they agree to 1.8 km/s robust), and the exposures of a coadd likewise. The shift correlates with
+MagE−Gaia at r = 0.91, and subtracting it cuts the standards' scatter about Gaia from 3.54 to 1.66 km/s. Refitting the
+RV error model (Gaia standards + repeats; `science/jet`, Appendix F of its report) gives a per-spectrum floor of
+1.27 km/s (was 3.0) and night terms of 0.4 km/s (were 1.7). Validation: `science/jet/data/rvcal_telluric.json`.
+
+**V0.11 = the V0.10 fits with telluric-corrected RVs.** No refit: `msconfig` maps V0.11's sample paths to V0.10
+(`samples_version`) and calcpars, for `telluric=True`, subtracts the spectrum's `v_tell` from every Vrad draw. The
+kinematic columns are recomputed from the corrected draws, broadened to the adopted total RV error
+`Vrad_err_tot = sqrt((s·Vrad_err)² + f² + v_tell_err²)` with (s, f) = (0.78, 1.27 km/s) for Teff < 6500 K and
+(1.86, 0.55 km/s) above. New columns: `Vrad_ms` (uncorrected MINESweeper median), `v_tell`, `v_tell_err`,
+`Vrad_err_tot`. `Vrad_err` stays the posterior width. A residual shared night term of ~0.4 km/s is not included
+in `Vrad_err_tot`. The absolute zero point is the template's (mean of the telluric standards): corrected RVs sit
++0.6 ± 0.6 km/s from Gaia DR3, not applied.
+
 ### 06 — Build the rcat (`06_mkrcat.py`)
 
 ```bash
@@ -308,6 +340,7 @@ renames columns to be IDL-safe (`[Fe/H]→FeH`, `log(g)→logg`, `initial_→ini
 | 7 | 128 | lower-S/N repeat epoch (`dup` = 2) |
 | 8 | 256 | multimodal: no evolutionary phase holds ≥ 80% of the posterior |
 | 9 | 512 | V0.10+: age-prior reweighting ESS < 50 (`rw_ess` = 0: no support, fit prior reported) |
+| 10 | 1024 | V0.11+: no telluric RV zero point measured; `Vrad` is uncorrected |
 
 ### Calibration sample (`99_make_cal_acat.py`, `99_calreport.py`)
 
@@ -358,13 +391,16 @@ track of Ferguson et al. 2022 ((m−M) = 17.45 − 0.014 φ₁), and the Crater 
 - Logs go to `<datadir>/logs/reduce/` and `<datadir>/logs/<catalog>/<VER>/` (`%A_%a`,
   `fit_%A_%a`, `post_%A_%a`).
 
-## Current state (October 2026)
+## Current state (November 2026)
 
 - All 30 survey nights (2022_08_03 → 2024_04_23), the four 2024 Bonaca
   nights, and the four 2026 Bonaca nights are reduced at `v0`. The duplicate
   night `b2024_03_31` is excluded from spall (see Known issues); spall has
   883 rows. Five older `b2022_*` Bonaca nights have raw data but no reduction.
-- MINESweeper: **`V0.10` is the default catalog** (`catalogs/mage_rcat_V0.10_MSG.fits`, with a
+- MINESweeper: **`V0.11` is the default catalog from 2026-11-17** (`catalogs/mage_rcat_V0.11_MSG.fits`,
+  collaborator README `catalogs/README_mage_rcat_V0.11.md`): the V0.10 fits with telluric-corrected RVs and
+  recomputed kinematics (see 07). Stellar parameters and distances are identical to V0.10.
+- Before that, **`V0.10` was the default catalog** (`catalogs/mage_rcat_V0.10_MSG.fits`, with a
   collaborator-facing `catalogs/README_mage_rcat_V0.10.md`): U[4, 14] fit for every star, the halo prior
   applied by reweighting in the unsuffixed columns, U[4, 14] values in `*_U` (see above). Against V0.09:
   1.7% distance scatter, no bias (the V0.09 seed-to-seed scatter is 1.8%); calibrators Cra 2 0.99,
@@ -421,8 +457,8 @@ track of Ferguson et al. 2022 ((m−M) = 17.45 − 0.014 φ₁), and the Crater 
    `.pypeit` file, then run for real.
 4. Add the night's targets to a target DB under `catalogs/tdb/` and load it in
    `01_make_spall.py` if it is a new semester.
-5. Re-run steps 01 → 03, then `05_runms_cat.py` (it will only fit new stars),
-   then `06_mkrcat.py`.
+5. Re-run steps 01 → 03, then `05_runms_cat.py --version=V0.10` (it will only fit new stars),
+   `07_telluric_rv.py` (measure + collate), `05b_calcpars.py --version V0.11`, then `06_mkrcat.py --version=V0.11`.
 
 ## Other directories
 

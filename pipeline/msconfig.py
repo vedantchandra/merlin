@@ -89,6 +89,14 @@ _BASE['V0.10'] = dict(copy.deepcopy(_BASE['V0.09']), age=dict(YOUNG_AGE))
 # target priors the V0.10 samples are reweighted to. The strata screen keeps any stratum that survives under the fit
 # prior OR under one of these (an old CHeB solution can lose to a young one under U[4,14] yet dominate under 'halo')
 _BASE['V0.10']['reweight_priors'] = {'halo': dict(_BASE['V0.09']['age'])}
+# V0.11 (2026-11-17): the V0.10 fits (samples are read from V0.10, no refit), with every RV corrected for its
+# exposure's telluric O2 A/B-band shift (07_telluric_rv.py) and an empirical RV error model. The correction cuts
+# MagE-Gaia scatter for cool standards from 3.5 to 1.7 km/s and the per-spectrum floor from 3.0 to 1.3 km/s
+# (science/jet report, Appendix F). Vrad_err_tot = sqrt((s Vrad_err)^2 + f^2 + v_tell_err^2), s/f by Teff.
+_BASE['V0.11'] = dict(copy.deepcopy(_BASE['V0.10']), samples_from='V0.10', telluric=True,
+                      rv_err_model=dict(scale_cool=0.78, floor_cool=1.27, scale_hot=1.86, floor_hot=0.55,
+                                        hot_teff=6500.0, tau_night=0.44))
+TELLURIC_TABLE = DATADIR + 'catalogs/rvtell/spectra_tell.fits'
 
 
 def get_config(version):
@@ -158,21 +166,32 @@ def strata_list(cfg, strata=None):
     return [(s, STRATA[s][0], STRATA[s][1]) for s in names]
 
 
+def samples_version(version):
+    """Version whose sample files a version reads: V0.11 re-processes the V0.10 fits."""
+    m = re.match(r'^(V\d+\.\d+)(.*)$', version)
+    if m and m.group(1) in _BASE and _BASE[m.group(1)].get('samples_from'):
+        return _BASE[m.group(1)]['samples_from'] + m.group(2)
+    return version
+
+
 def samplefile_path(gaiaid, date, version, catalog, stratum=None):
     """Sample file for one fit. Stratified versions write one file per EEP stratum
     (..._samp_<stratum>.dat); calcpars combines them into the unsuffixed file."""
     suffix = '' if stratum in (None, 'all') else '_' + stratum
+    version = samples_version(version)
     return '{OUTDIR}samples/{CATALOG}/{VER}/mage_{GAIAID}_{MJD}_{VER}_samp{SUF}.dat'.format(
         OUTDIR=DATADIR, CATALOG=catalog, VER=version, GAIAID=gaiaid, MJD=date, SUF=suffix)
 
 
 def prefit_cache_path(gaiaid, date, version, catalog):
+    version = samples_version(version)
     return '{OUTDIR}samples/{CATALOG}/{VER}/mage_{GAIAID}_{MJD}_{VER}_prefit.json'.format(
         OUTDIR=DATADIR, CATALOG=catalog, VER=version, GAIAID=gaiaid, MJD=date)
 
 
 def strata_plan_path(gaiaid, date, version, catalog):
     """Which strata the screen chose for this star (written at submission)."""
+    version = samples_version(version)
     return '{OUTDIR}samples/{CATALOG}/{VER}/mage_{GAIAID}_{MJD}_{VER}_strata.json'.format(
         OUTDIR=DATADIR, CATALOG=catalog, VER=version, GAIAID=gaiaid, MJD=date)
 

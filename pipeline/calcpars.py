@@ -270,6 +270,23 @@ def write_pars(outfile, outdict):
             ofile.write('{} '.format(v))
 
 
+_TELL = None
+
+
+def telluric_shift(date, name):
+    """(v_tell, v_tell_err) [km/s] for one spectrum (night, target) from 07_telluric_rv.py, or (nan, nan)."""
+    global _TELL
+    if _TELL is None:
+        try:
+            t = Table.read(msconfig.TELLURIC_TABLE)
+            _TELL = {(str(a).strip(), str(b).strip()): (float(v), float(e))
+                     for a, b, v, e in zip(t['night'], t['target'], t['v_tell'], t['v_tell_err'])}
+        except Exception as err:
+            print('CALCPARS: no telluric table (%s)' % err)
+            _TELL = {}
+    return _TELL.get((str(date).strip(), str(name).strip()), (np.nan, np.nan))
+
+
 def run(index=None,GaiaID=None,date=None,version='VX',catalog = None, acat_id = None):
     cfg = msconfig.get_config(version)
     if catalog is None:
@@ -331,7 +348,8 @@ def run(index=None,GaiaID=None,date=None,version='VX',catalog = None, acat_id = 
             comb['log(z)'] = 0.0
             comb['delta(log(z))'] = 0.0
             comb.remove_columns(['Pr', 'Pr_fit'])
-            comb.write(msconfig.samplefile_path(gaiaid, date, version, catalog), format='ascii', overwrite=True)
+            if not cfg.get('samples_from'):          # V0.11 reads V0.10's samples: never overwrite them
+                comb.write(msconfig.samplefile_path(gaiaid, date, version, catalog), format='ascii', overwrite=True)
     else:
         samp = _read_samples(msconfig.samplefile_path(gaiaid, date, version, catalog))
         thr = 0.01 if cfg['base'] == 'V0.08' else 1.5 * cfg['sampler']['delta_logz_final']
@@ -363,6 +381,18 @@ def run(index=None,GaiaID=None,date=None,version='VX',catalog = None, acat_id = 
         samp['Para'] = 1.0/samp['Dist']
     if 'Age' not in samp.keys():
         samp['Age'] = 10.0**(samp['log(Age)']-9.0)
+
+    # V0.11+: telluric RV zero point. Shift every Vrad draw by this spectrum's telluric O2-band shift (exposure
+    # mean, 07_telluric_rv.py); Vrad_ms keeps the uncorrected median. Spectra without a measurement keep their RV
+    # and get FLAG bit 1024 in 06_mkrcat.
+    outdict['Vrad_ms'] = float(quantile(samp['Vrad'], [0.5], weights=samp['Pr'])[0])
+    v_tell, v_tell_err = np.nan, np.nan
+    if cfg.get('telluric'):
+        v_tell, v_tell_err = telluric_shift(date, outdict.get('name', ''))
+        if np.isfinite(v_tell):
+            samp['Vrad'] = samp['Vrad'] - v_tell
+    outdict['v_tell'] = v_tell
+    outdict['v_tell_err'] = v_tell_err
 
     fitpars = [x for x in samp.keys() if x not in NONPARS]
 
@@ -434,9 +464,22 @@ def run(index=None,GaiaID=None,date=None,version='VX',catalog = None, acat_id = 
         outdict[pp] = np.nan
         outdict[pp+'_err'] = np.nan
     # joint (Dist, Vrad) posterior draws, so multimodal distances propagate to the kinematics
-    jj = np.random.default_rng(int(gaiaid) % (2**32)).choice(len(samp), size=20000, p=np.asarray(samp['Pr']))
+    rng = np.random.default_rng(int(gaiaid) % (2**32))
+    jj = rng.choice(len(samp), size=20000, p=np.asarray(samp['Pr']))
+    vdraw = np.asarray(samp['Vrad'])[jj]
+    em = cfg.get('rv_err_model')
+    if em:
+        # adopted total RV error (empirical, from Gaia standards and repeats; see msconfig V0.11): the posterior
+        # width alone misses per-spectrum systematics, so the kinematic draws are broadened to the total error
+        hot = outdict.get('Teff', 0.0) > em['hot_teff']
+        sc, fl = (em['scale_hot'], em['floor_hot']) if hot else (em['scale_cool'], em['floor_cool'])
+        ev = float(outdict['Vrad_err'])
+        et = float(v_tell_err) if np.isfinite(v_tell_err) else 0.0
+        etot = float(np.sqrt((sc * ev) ** 2 + fl ** 2 + et ** 2))
+        outdict['Vrad_err_tot'] = etot
+        vdraw = vdraw + rng.normal(0.0, np.sqrt(max(etot ** 2 - ev ** 2, 0.0)), len(vdraw))
     outdict = PH.calcphase(outdict,nsamples=50000,verbose=False,
-                           distsamples=np.asarray(samp['Dist'])[jj], vradsamples=np.asarray(samp['Vrad'])[jj])
+                           distsamples=np.asarray(samp['Dist'])[jj], vradsamples=vdraw)
 
     print('... writing file to: {0}'.format(outfile))
     write_pars(outfile, outdict)

@@ -11,6 +11,7 @@ import astropy.units as u
 from astropy.table import Table
 
 import argparse
+import msconfig
 
 outdir  = '/n/holystore01/LABS/conroy_lab/Lab/vchandra/mage/'
 
@@ -181,7 +182,10 @@ class mkrcat(object):
                         + ['age_prior_halo', 'rw_mean', 'rw_ess', 'ess_U', 'Dist_U_q05', 'Dist_U_q95']
                         + ['%s_U%s' % (p, e) for p in ['Dist', 'Age', 'EEP', 'Teff', 'logg', 'FeH', 'aFe', 'initMass']
                            for e in ['', '_lerr', '_uerr']]
-                        + ['pw_%s_U' % s for s in ['MS', 'RGB', 'CHeB', 'AGB']])
+                        + ['pw_%s_U' % s for s in ['MS', 'RGB', 'CHeB', 'AGB']]
+                        # V0.11+: telluric RV zero point (Vrad is corrected; Vrad_ms is the uncorrected MINESweeper
+                        # median) and the adopted total RV error
+                        + ['Vrad_ms', 'v_tell', 'v_tell_err', 'Vrad_err_tot'])
 
     def filltab(self,rcat_i):
         mjd     = rcat_i['date']
@@ -244,6 +248,7 @@ class mkrcat(object):
         'dup':         128,    # lower-S/N repeat epoch of a star
         'multimodal':  256,    # no evolutionary phase holds >= 80% of the posterior
         'reweight':    512,    # V0.10+: age-prior reweighting has ESS < 50 (0: no support, fit prior reported)
+        'no_telluric': 1024,   # V0.11+: no telluric RV zero point measured; Vrad is uncorrected
     }
 
     def setflags(self, rcat):
@@ -253,8 +258,11 @@ class mkrcat(object):
         f[~ok] |= B['not_ok']
         lo = np.where(np.isfinite(rcat['Vrad_prior_lo']), rcat['Vrad_prior_lo'], -500.0)
         hi = np.where(np.isfinite(rcat['Vrad_prior_hi']), rcat['Vrad_prior_hi'], 500.0)
+        # the prior bounds apply to the uncorrected MINESweeper velocity
+        vfit = np.where(np.isfinite(rcat['Vrad_ms']), rcat['Vrad_ms'], rcat['Vrad']) if 'Vrad_ms' in rcat.colnames \
+            else np.asarray(rcat['Vrad'])
         with np.errstate(invalid='ignore'):
-            f[(rcat['Vrad'] - lo < 20) | (hi - rcat['Vrad'] < 20)] |= B['vrad_edge']
+            f[(vfit - lo < 20) | (hi - vfit < 20)] |= B['vrad_edge']
             f[(rcat['EEP'] >= 805) | (rcat['init_FeH'] <= -3.95) | (rcat['Age'] >= 13.9)] |= B['prior_wall']
             f[(rcat['chisq_spec'] / rcat['nspecpix'] > 3) | (rcat['chisq_phot'] / rcat['nbands'] > 5)] |= B['bad_chi2']
             f[(rcat['Dist_err'] / rcat['Dist'] < 1e-3) | (rcat['ess'] < 50)] |= B['collapsed']
@@ -267,6 +275,8 @@ class mkrcat(object):
             f[has & (np.nanmax(pw, axis=0) < 0.8)] |= B['multimodal']
             if 'rw_ess' in rcat.colnames:
                 f[np.isfinite(rcat['rw_ess']) & (rcat['rw_ess'] < 50)] |= B['reweight']
+            if msconfig.get_config(self.version).get('telluric'):
+                f[ok & ~np.isfinite(rcat['v_tell'])] |= B['no_telluric']
         rcat['FLAG'] = f
         return rcat
 
